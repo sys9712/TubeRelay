@@ -219,7 +219,9 @@ class AccountsTab(QWidget):
         self.add_browser_btn.setEnabled(not busy)
         self.add_api_btn.setEnabled(not busy)
         self.add_browser_btn.setText(
-            "請在開啟的瀏覽器中完成登入..." if busy else "＋ 瀏覽器登入（免 Google Cloud）"
+            "登入中（進入 Studio 後自動儲存，或登入後關閉視窗）..."
+            if busy
+            else "＋ 瀏覽器登入（免 Google Cloud）"
         )
 
     def _start_auth(self, mode: str, custom_label: str = "", existing_account_id: str = "") -> None:

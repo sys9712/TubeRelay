@@ -87,3 +87,53 @@ def test_browser_account_login_and_upload_dispatch(tmp_path: Path, monkeypatch) 
     assert prof_path.exists()
     mgr.remove_account(acc.account_id)
     assert not prof_path.exists()
+
+
+def test_browser_login_preserves_session_on_close_after_cookies(tmp_path: Path, monkeypatch) -> None:
+    from media_transfer.core import youtube_browser_uploader as ybu
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.closed = False
+            self.url = "https://studio.youtube.com/"
+            self._polls = 0
+
+        def goto(self, url: str, **_kw) -> None:
+            self.url = url
+
+        def is_closed(self) -> bool:
+            self._polls += 1
+            if self._polls >= 2:
+                self.closed = True
+            return self.closed
+
+        def evaluate(self, _js: str):
+            return {"cid": "UCfallback999", "title": "測試頻道"}
+
+        def title(self) -> str:
+            return "測試頻道 - YouTube Studio"
+
+    class FakeContext:
+        def __init__(self) -> None:
+            self.pages = [FakePage()]
+
+        def cookies(self):
+            return [{"name": "SAPISID", "domain": ".youtube.com", "value": "abc"}]
+
+        def close(self) -> None:
+            pass
+
+    class FakePlaywrightCM:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: FakePlaywrightCM())
+    monkeypatch.setattr(ybu, "_launch_persistent_browser", lambda *_a, **_kw: FakeContext())
+    monkeypatch.setattr(ybu.time, "sleep", lambda _s: None)
+
+    cid, title = ybu.login_youtube_studio_profile(str(tmp_path / "prof"))
+    assert cid == "UCfallback999"
+    assert title == "測試頻道"

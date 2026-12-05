@@ -105,6 +105,71 @@ def _launch_persistent_browser(
     )
 
 
+AUTH_COOKIE_NAMES = {"SAPISID", "__Secure-3PAPISID", "LOGIN_INFO", "HSID", "SSID"}
+
+
+def _has_youtube_auth_cookies(context) -> bool:
+    """Return True if the browser context holds signed-in Google/YouTube session cookies."""
+    try:
+        cookies = context.cookies()
+        for c in cookies:
+            domain = (c.get("domain") or "").lower()
+            name = c.get("name") or ""
+            if ("youtube.com" in domain or "google.com" in domain) and name in AUTH_COOKIE_NAMES:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _extract_channel_from_page(page) -> tuple[str, str]:
+    """Best-effort extraction of (channel_id, channel_title) from an open YouTube/Studio page."""
+    channel_id = ""
+    channel_title = ""
+    try:
+        url = page.url or ""
+        m = CHANNEL_ID_RE.search(url)
+        if m:
+            channel_id = m.group(1)
+    except Exception:
+        return "", ""
+
+    try:
+        js_info = page.evaluate(
+            """() => {
+                let cid = "";
+                let title = "";
+                try {
+                    if (window.ytcfg && typeof window.ytcfg.get === "function") {
+                        cid = window.ytcfg.get("CHANNEL_ID") || window.ytcfg.get("DELEGATED_SESSION_ID") || "";
+                    }
+                } catch (e) {}
+                try {
+                    const el = document.querySelector("#entity-name, #channel-name, ytcp-entity-page #entity-name");
+                    if (el && el.innerText) title = el.innerText.trim();
+                } catch (e) {}
+                return { cid, title };
+            }"""
+        )
+        if isinstance(js_info, dict):
+            if not channel_id and js_info.get("cid"):
+                channel_id = str(js_info["cid"]).strip()
+            if js_info.get("title"):
+                channel_title = str(js_info["title"]).strip()
+    except Exception:
+        pass
+
+    if not channel_title:
+        try:
+            raw_title = (page.title() or "").replace(" - YouTube Studio", "").replace(" - YouTube", "").strip()
+            if raw_title and raw_title.lower() not in ("youtube", "youtube studio", "sign in", "登入"):
+                channel_title = raw_title
+        except Exception:
+            pass
+
+    return channel_id, channel_title
+
+
 def login_youtube_studio_profile(
     profile_dir: str,
     configured_browser: str = "",
@@ -112,6 +177,8 @@ def login_youtube_studio_profile(
 ) -> tuple[str, str]:
     """Open a real browser window to YouTube Studio so the user can log into a specific account.
 
+    Detects login via channel URL, YouTube Studio DOM/ytcfg, or signed-in session cookies
+    (including if the user closes the browser right after signing in).
     Returns (channel_id, channel_title).
     """
     try:
@@ -128,38 +195,84 @@ def login_youtube_studio_profile(
             headless=False,
             configured_browser=configured_browser,
         )
+        saw_auth_cookies = False
+        best_channel_id = ""
+        best_channel_title = ""
+        studio_logged_in_since: Optional[float] = None
+
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto("https://studio.youtube.com", wait_until="domcontentloaded", timeout=60_000)
+            try:
+                page.goto("https://studio.youtube.com", wait_until="domcontentloaded", timeout=60_000)
+            except Exception:
+                # Even if initial navigation is interrupted by redirect, keep polling
+                pass
 
             deadline = time.monotonic() + timeout_seconds
-            channel_id = ""
-            channel_title = ""
 
             while time.monotonic() < deadline:
-                if page.is_closed():
+                try:
+                    open_pages = [pg for pg in context.pages if not pg.is_closed()]
+                except Exception:
+                    open_pages = []
+
+                if not open_pages:
                     break
-                url = page.url or ""
-                match = CHANNEL_ID_RE.search(url)
-                if match:
-                    channel_id = match.group(1)
-                    # Wait briefly for Studio header/channel name to render
-                    time.sleep(2.5)
+
+                if _has_youtube_auth_cookies(context):
+                    saw_auth_cookies = True
+
+                for pg in open_pages:
                     try:
-                        name_loc = page.locator("#entity-name").first
-                        if name_loc.count() > 0:
-                            text = (name_loc.inner_text(timeout=3000) or "").strip()
-                            if text:
-                                channel_title = text
+                        url = pg.url or ""
                     except Exception:
-                        pass
-                    if not channel_title:
-                        title = (page.title() or "").replace(" - YouTube Studio", "").strip()
-                        channel_title = title or f"YouTube 頻道 ({channel_id[:8]})"
-                    return channel_id, channel_title
+                        continue
+
+                    if "accounts.google.com" in url:
+                        continue
+
+                    cid, ctitle = _extract_channel_from_page(pg)
+                    if cid:
+                        best_channel_id = cid
+                    if ctitle:
+                        best_channel_title = ctitle
+
+                    # Fast path: reached YouTube Studio channel URL
+                    if "studio.youtube.com/channel/" in url and best_channel_id:
+                        time.sleep(1.5)
+                        cid2, ctitle2 = _extract_channel_from_page(pg)
+                        best_channel_id = cid2 or best_channel_id
+                        best_channel_title = ctitle2 or best_channel_title
+                        return (
+                            best_channel_id,
+                            best_channel_title or f"YouTube 頻道 ({best_channel_id[:8]})",
+                        )
+
+                    # Secondary path: on studio.youtube.com (without /channel/ in URL) with auth cookies
+                    if "studio.youtube.com" in url and saw_auth_cookies:
+                        if studio_logged_in_since is None:
+                            studio_logged_in_since = time.monotonic()
+                        elif time.monotonic() - studio_logged_in_since >= 3.0:
+                            return (
+                                best_channel_id,
+                                best_channel_title
+                                or (f"YouTube 頻道 ({best_channel_id[:8]})" if best_channel_id else "YouTube 頻道"),
+                            )
+
                 time.sleep(1.0)
 
-            raise BrowserUploadError("登入逾時或視窗已提前關閉，請重新點擊瀏覽器登入。")
+            # If user manually closed the browser window AFTER logging in, preserve the session!
+            if saw_auth_cookies or best_channel_id:
+                return (
+                    best_channel_id,
+                    best_channel_title
+                    or (f"YouTube 頻道 ({best_channel_id[:8]})" if best_channel_id else "YouTube 帳號"),
+                )
+
+            raise BrowserUploadError(
+                "尚未偵測到 YouTube 登入狀態（視窗已提前關閉或逾時）。\n"
+                "請在開啟的瀏覽器中完成 Google 登入並進入 YouTube Studio 後再關閉視窗。"
+            )
         finally:
             try:
                 context.close()
