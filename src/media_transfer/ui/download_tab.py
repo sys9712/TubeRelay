@@ -1,0 +1,382 @@
+"""Batch download, format selection, auto-YouTube upload, and live task queue tab."""
+
+from __future__ import annotations
+
+import os
+import platform
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from media_transfer.config import AppSettings
+from media_transfer.core.queue_manager import TaskQueueManager
+from media_transfer.core.youtube_auth import YouTubeAccountManager
+from media_transfer.models import (
+    MediaTask,
+    OutputFormat,
+    PrivacyStatus,
+    TaskStatus,
+    UploadOptions,
+)
+
+
+def open_path_in_file_manager(path_str: str) -> None:
+    target = Path(path_str)
+    folder = target.parent if target.is_file() else target
+    if not folder.exists():
+        return
+    system = platform.system()
+    if system == "Windows":
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+    elif system == "Darwin":
+        subprocess.Popen(["open", str(folder)])
+    else:
+        subprocess.Popen(["xdg-open", str(folder)])
+
+
+class DownloadTab(QWidget):
+    """Main tab for pasting batch URLs and monitoring download/convert/upload tasks."""
+
+    def __init__(
+        self,
+        settings_provider: Callable[[], AppSettings],
+        account_manager: YouTubeAccountManager,
+        queue_manager: TaskQueueManager,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._settings_provider = settings_provider
+        self._account_manager = account_manager
+        self._queue_manager = queue_manager
+        self._row_by_task_id: dict[str, int] = {}
+
+        self._build_ui()
+        self.refresh_accounts()
+        self.sync_default_output_dir()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(14, 14, 14, 14)
+
+        # --- Top input group ---
+        input_group = QGroupBox("批次影音連結（支援 YouTube / Bilibili / X / Instagram 等，每行一個連結）")
+        input_layout = QVBoxLayout(input_group)
+
+        self.url_input = QPlainTextEdit()
+        self.url_input.setPlaceholderText(
+            "在此貼上一個或多個影音網址，每行一筆，例如：\n"
+            "https://www.youtube.com/watch?v=...\n"
+            "https://www.bilibili.com/video/BV..."
+        )
+        self.url_input.setMaximumHeight(110)
+        input_layout.addWidget(self.url_input)
+
+        # Options row 1: Format + Output Dir + Quick paste/clear
+        opt_row1 = QHBoxLayout()
+        opt_row1.addWidget(QLabel("輸出格式："))
+        self.format_combo = QComboBox()
+        for fmt in OutputFormat:
+            self.format_combo.addItem(fmt.label, fmt)
+        opt_row1.addWidget(self.format_combo)
+
+        opt_row1.addSpacing(12)
+        opt_row1.addWidget(QLabel("儲存資料夾："))
+        self.output_dir_edit = QLineEdit()
+        self.output_dir_edit.setMinimumWidth(240)
+        opt_row1.addWidget(self.output_dir_edit, stretch=1)
+
+        browse_btn = QPushButton("選擇...")
+        browse_btn.clicked.connect(self._browse_output_dir)
+        opt_row1.addWidget(browse_btn)
+
+        paste_btn = QPushButton("貼上剪貼簿")
+        paste_btn.clicked.connect(self._paste_clipboard)
+        opt_row1.addWidget(paste_btn)
+
+        clear_input_btn = QPushButton("清空")
+        clear_input_btn.clicked.connect(self.url_input.clear)
+        opt_row1.addWidget(clear_input_btn)
+
+        input_layout.addLayout(opt_row1)
+
+        # Options row 2: Auto-upload to specified YouTube account
+        opt_row2 = QHBoxLayout()
+        self.auto_upload_check = QCheckBox("下載完成後自動上傳至指定 YouTube 帳號")
+        self.auto_upload_check.toggled.connect(self._toggle_upload_controls)
+        opt_row2.addWidget(self.auto_upload_check)
+
+        opt_row2.addWidget(QLabel("目標帳號："))
+        self.account_combo = QComboBox()
+        self.account_combo.setMinimumWidth(200)
+        self.account_combo.setEnabled(False)
+        opt_row2.addWidget(self.account_combo)
+
+        opt_row2.addWidget(QLabel("隱私權："))
+        self.privacy_combo = QComboBox()
+        for priv in PrivacyStatus:
+            self.privacy_combo.addItem(priv.label, priv)
+        self.privacy_combo.setEnabled(False)
+        opt_row2.addWidget(self.privacy_combo)
+
+        opt_row2.addStretch(1)
+
+        self.start_btn = QPushButton("加入佇列並開始")
+        self.start_btn.setObjectName("primaryButton")
+        self.start_btn.clicked.connect(self._enqueue_urls)
+        opt_row2.addWidget(self.start_btn)
+
+        input_layout.addLayout(opt_row2)
+        layout.addWidget(input_group)
+
+        # --- Queue table ---
+        queue_group = QGroupBox("任務佇列與即時進度")
+        queue_layout = QVBoxLayout(queue_group)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["標題 / 來源", "格式", "狀態", "即時進度", "速度 / 剩餘時間", "操作"]
+        )
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(False)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(3, 180)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(5, 190)
+
+        queue_layout.addWidget(self.table)
+
+        # Bottom queue actions
+        bottom_row = QHBoxLayout()
+        clear_done_btn = QPushButton("清除已完成 / 失敗項目")
+        clear_done_btn.clicked.connect(self._clear_finished)
+        bottom_row.addWidget(clear_done_btn)
+
+        open_dir_btn = QPushButton("開啟輸出資料夾")
+        open_dir_btn.clicked.connect(lambda: open_path_in_file_manager(self.output_dir_edit.text()))
+        bottom_row.addWidget(open_dir_btn)
+
+        bottom_row.addStretch(1)
+        self.summary_label = QLabel("目前佇列：0 項")
+        bottom_row.addWidget(self.summary_label)
+
+        queue_layout.addLayout(bottom_row)
+        layout.addWidget(queue_group, stretch=1)
+
+    def sync_default_output_dir(self) -> None:
+        settings = self._settings_provider()
+        if not self.output_dir_edit.text().strip():
+            self.output_dir_edit.setText(settings.output_dir)
+
+    def refresh_accounts(self) -> None:
+        current_id = self.account_combo.currentData()
+        self.account_combo.clear()
+        accounts = self._account_manager.list_accounts()
+        if not accounts:
+            self.account_combo.addItem("（尚未登入任何 YouTube 帳號）", "")
+            return
+        selected_idx = 0
+        for idx, acc in enumerate(accounts):
+            label = f"★ {acc.display_name}" if acc.is_default else acc.display_name
+            self.account_combo.addItem(label, acc.account_id)
+            if current_id and acc.account_id == current_id:
+                selected_idx = idx
+            elif not current_id and acc.is_default:
+                selected_idx = idx
+        self.account_combo.setCurrentIndex(selected_idx)
+
+    def _toggle_upload_controls(self, checked: bool) -> None:
+        self.account_combo.setEnabled(checked)
+        self.privacy_combo.setEnabled(checked)
+
+    def _browse_output_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "選擇輸出資料夾", self.output_dir_edit.text())
+        if chosen:
+            self.output_dir_edit.setText(chosen)
+
+    def _paste_clipboard(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        text = clipboard.text().strip()
+        if text:
+            existing = self.url_input.toPlainText().strip()
+            combined = f"{existing}\n{text}" if existing else text
+            self.url_input.setPlainText(combined)
+
+    def _enqueue_urls(self) -> None:
+        raw_lines = self.url_input.toPlainText().splitlines()
+        urls = [line.strip() for line in raw_lines if line.strip() and not line.strip().startswith("#")]
+        if not urls:
+            QMessageBox.information(self, "提示", "請先貼上至少一個影音連結。")
+            return
+
+        output_dir = self.output_dir_edit.text().strip() or self._settings_provider().output_dir
+        output_format: OutputFormat = self.format_combo.currentData()
+        auto_upload = self.auto_upload_check.isChecked()
+        account_id = self.account_combo.currentData() or ""
+
+        if auto_upload and not account_id:
+            QMessageBox.warning(
+                self,
+                "尚未設定 YouTube 帳號",
+                "您勾選了「自動上傳至 YouTube」，但尚未登入任何帳號。\n"
+                "請先前往「YouTube 帳號管理」分頁新增帳號。",
+            )
+            return
+
+        settings = self._settings_provider()
+        default_tags = [t.strip() for t in settings.default_tags.split(",") if t.strip()]
+
+        for url in urls:
+            upload_opts = UploadOptions(
+                enabled=auto_upload,
+                account_id=account_id,
+                description=settings.default_description,
+                tags=default_tags,
+                privacy_status=self.privacy_combo.currentData(),
+                category_id=settings.default_category_id,
+                made_for_kids=settings.default_made_for_kids,
+            )
+            task = MediaTask(
+                url=url,
+                output_dir=output_dir,
+                output_format=output_format,
+                upload_options=upload_opts,
+            )
+            self._queue_manager.enqueue(task)
+
+        self.url_input.clear()
+
+    def update_task_row(self, task: MediaTask) -> None:
+        """Thread-safe slot called on the UI thread when a task updates."""
+        if task.task_id not in self._row_by_task_id:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self._row_by_task_id[task.task_id] = row
+
+            self.table.setItem(row, 0, QTableWidgetItem(""))
+            self.table.setItem(row, 1, QTableWidgetItem(""))
+            self.table.setItem(row, 2, QTableWidgetItem(""))
+
+            pbar = QProgressBar()
+            pbar.setRange(0, 100)
+            pbar.setValue(0)
+            self.table.setCellWidget(row, 3, pbar)
+
+            self.table.setItem(row, 4, QTableWidgetItem(""))
+            self.table.setCellWidget(row, 5, self._create_action_widget(task))
+            self.table.setRowHeight(row, 38)
+
+        row = self._row_by_task_id[task.task_id]
+        title_text = task.title or task.url
+        if task.error_message and task.status == TaskStatus.FAILED:
+            title_text = f"{title_text}\n錯誤：{task.error_message}"
+        elif task.youtube_url:
+            title_text = f"{title_text}\nYouTube：{task.youtube_url}"
+
+        title_item = self.table.item(row, 0)
+        if title_item:
+            title_item.setText(title_text)
+            title_item.setToolTip(title_text)
+
+        fmt_item = self.table.item(row, 1)
+        if fmt_item:
+            fmt_item.setText(task.output_format.extension.upper())
+            fmt_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        status_item = self.table.item(row, 2)
+        if status_item:
+            status_item.setText(task.status.label)
+            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        pbar = self.table.cellWidget(row, 3)
+        if isinstance(pbar, QProgressBar):
+            pbar.setValue(int(max(0, min(100, task.progress))))
+
+        speed_eta = " / ".join(x for x in (task.speed_text, task.eta_text) if x)
+        speed_item = self.table.item(row, 4)
+        if speed_item:
+            speed_item.setText(speed_eta or "—")
+            speed_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.table.setCellWidget(row, 5, self._create_action_widget(task))
+        self._update_summary()
+
+    def _create_action_widget(self, task: MediaTask) -> QWidget:
+        widget = QWidget()
+        h = QHBoxLayout(widget)
+        h.setContentsMargins(4, 2, 4, 2)
+        h.setSpacing(6)
+
+        if task.status in (
+            TaskStatus.QUEUED,
+            TaskStatus.DOWNLOADING,
+            TaskStatus.CONVERTING,
+            TaskStatus.UPLOADING,
+        ):
+            cancel_btn = QPushButton("取消")
+            cancel_btn.setObjectName("dangerButton")
+            cancel_btn.clicked.connect(lambda: self._queue_manager.cancel_task(task.task_id))
+            h.addWidget(cancel_btn)
+        else:
+            if task.output_path and Path(task.output_path).exists():
+                open_btn = QPushButton("資料夾")
+                open_btn.clicked.connect(lambda: open_path_in_file_manager(task.output_path))
+                h.addWidget(open_btn)
+            if task.youtube_url:
+                yt_btn = QPushButton("開 YouTube")
+                yt_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(task.youtube_url)))
+                h.addWidget(yt_btn)
+
+        h.addStretch(1)
+        return widget
+
+    def _clear_finished(self) -> None:
+        removed_ids = set(self._queue_manager.remove_finished_tasks())
+        if not removed_ids:
+            return
+        # Rebuild table cleanly from remaining tasks
+        self.table.setRowCount(0)
+        self._row_by_task_id.clear()
+        for task in self._queue_manager.list_tasks():
+            self.update_task_row(task)
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        tasks = self._queue_manager.list_tasks()
+        active = sum(
+            1
+            for t in tasks
+            if t.status in (TaskStatus.QUEUED, TaskStatus.DOWNLOADING, TaskStatus.CONVERTING, TaskStatus.UPLOADING)
+        )
+        done = sum(1 for t in tasks if t.status == TaskStatus.COMPLETED)
+        self.summary_label.setText(f"目前佇列：{len(tasks)} 項（進行中 {active} / 已完成 {done}）")

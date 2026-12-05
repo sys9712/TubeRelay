@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tuberelay"
+version = "1.0.0"
+description = "TubeRelay｜影流轉 — 跨平台單機版影音下載、轉檔與 YouTube 指定帳號上傳工具 (Linux / macOS / Windows 11)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.7.0",
+    "yt-dlp>=2024.8.6",
+    "google-api-python-client>=2.140.0",
+    "google-auth>=2.32.0",
+    "google-auth-oauthlib>=1.2.1",
+    "platformdirs>=4.2.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pyinstaller>=6.10.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+tuberelay = "media_transfer.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+media_transfer = ["assets/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
