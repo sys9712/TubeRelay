@@ -44,7 +44,19 @@ def test_youtube_account_serialization() -> None:
         custom_label="主頻道",
         token_filename="acc1.json",
         is_default=True,
+        auth_mode="api",
     )
-    assert acc.display_name == "主頻道 (Main Channel)"
+    assert acc.display_name == "[API] 主頻道 (Main Channel)"
     restored = YouTubeAccount.from_dict(acc.to_dict())
     assert restored == acc
+
+    browser_acc = YouTubeAccount(
+        account_id="acc2",
+        channel_id="UC99999",
+        channel_title="Studio Channel",
+        custom_label="免API帳",
+        auth_mode="browser",
+        profile_dir="/tmp/prof2",
+    )
+    assert browser_acc.display_name == "[瀏覽器] 免API帳 (Studio Channel)"
+    assert YouTubeAccount.from_dict(browser_acc.to_dict()) == browser_acc

@@ -79,6 +79,18 @@ class PrivacyStatus(str, Enum):
         }[self]
 
 
+class YouTubeAuthMode(str, Enum):
+    API = "api"
+    BROWSER = "browser"
+
+    @property
+    def label(self) -> str:
+        return {
+            YouTubeAuthMode.API: "官方 API",
+            YouTubeAuthMode.BROWSER: "瀏覽器 (免 API)",
+        }[self]
+
+
 @dataclass
 class YouTubeAccount:
     account_id: str
@@ -87,12 +99,22 @@ class YouTubeAccount:
     custom_label: str = ""
     token_filename: str = ""
     is_default: bool = False
+    auth_mode: str = "api"  # "api" | "browser"
+    profile_dir: str = ""
+
+    @property
+    def mode_enum(self) -> YouTubeAuthMode:
+        return YouTubeAuthMode.BROWSER if self.auth_mode == "browser" else YouTubeAuthMode.API
 
     @property
     def display_name(self) -> str:
-        if self.custom_label and self.custom_label != self.channel_title:
-            return f"{self.custom_label} ({self.channel_title})"
-        return self.channel_title or self.account_id
+        tag = "[瀏覽器]" if self.auth_mode == "browser" else "[API]"
+        base = (
+            f"{self.custom_label} ({self.channel_title})"
+            if self.custom_label and self.custom_label != self.channel_title
+            else (self.channel_title or self.account_id)
+        )
+        return f"{tag} {base}"
 
     def to_dict(self) -> dict:
         return {
@@ -102,10 +124,13 @@ class YouTubeAccount:
             "custom_label": self.custom_label,
             "token_filename": self.token_filename,
             "is_default": self.is_default,
+            "auth_mode": self.auth_mode,
+            "profile_dir": self.profile_dir,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> YouTubeAccount:
+        auth_mode = data.get("auth_mode", "api")
         return cls(
             account_id=data["account_id"],
             channel_id=data.get("channel_id", ""),
@@ -113,6 +138,8 @@ class YouTubeAccount:
             custom_label=data.get("custom_label", ""),
             token_filename=data.get("token_filename", f"{data['account_id']}.json"),
             is_default=bool(data.get("is_default", False)),
+            auth_mode=auth_mode,
+            profile_dir=data.get("profile_dir", ""),
         )
 
 

@@ -211,6 +211,8 @@ class TaskQueueManager:
                     options=task.upload_options,
                     fallback_title=task.title,
                     fallback_description=description,
+                    browser_executable_path=settings.browser_executable_path,
+                    browser_headless=settings.browser_headless,
                     progress_callback=_up_cb,
                     cancel_event=cancel_event,
                 )

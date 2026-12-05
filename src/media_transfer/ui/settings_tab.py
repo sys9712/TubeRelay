@@ -142,6 +142,18 @@ class SettingsTab(QWidget):
         self.keep_local_check = QCheckBox("上傳 YouTube 成功後保留本機下載檔案")
         yt_form.addRow(self.keep_local_check)
 
+        br_row = QHBoxLayout()
+        self.browser_exe_edit = QLineEdit()
+        self.browser_exe_edit.setPlaceholderText("留空自動偵測系統 Chrome / Edge / Chromium")
+        br_row.addWidget(self.browser_exe_edit, stretch=1)
+        br_btn = QPushButton("指定瀏覽器...")
+        br_btn.clicked.connect(self._pick_browser_exe)
+        br_row.addWidget(br_btn)
+        yt_form.addRow("瀏覽器上傳引擎路徑：", br_row)
+
+        self.browser_headless_check = QCheckBox("瀏覽器模式上傳時隱藏視窗（無頭模式，若遇 Google 驗證請取消勾選）")
+        yt_form.addRow(self.browser_headless_check)
+
         layout.addWidget(yt_group)
 
         # --- Save ---
@@ -164,6 +176,8 @@ class SettingsTab(QWidget):
         self.desc_edit.setPlainText(s.default_description)
         self.kids_check.setChecked(s.default_made_for_kids)
         self.keep_local_check.setChecked(s.keep_local_after_upload)
+        self.browser_exe_edit.setText(s.browser_executable_path)
+        self.browser_headless_check.setChecked(s.browser_headless)
 
         self._select_combo_data(self.cookies_browser_combo, s.cookies_browser)
         self._select_combo_data(self.privacy_combo, s.default_privacy)
@@ -203,6 +217,11 @@ class SettingsTab(QWidget):
         if path:
             self.cookies_file_edit.setText(path)
 
+    def _pick_browser_exe(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "選擇 Chrome / Edge / Chromium 執行檔")
+        if path:
+            self.browser_exe_edit.setText(path)
+
     def _save(self) -> None:
         s = self._settings_provider()
         s.output_dir = self.output_dir_edit.text().strip() or s.output_dir
@@ -216,6 +235,8 @@ class SettingsTab(QWidget):
         s.default_description = self.desc_edit.toPlainText().strip()
         s.default_made_for_kids = self.kids_check.isChecked()
         s.keep_local_after_upload = self.keep_local_check.isChecked()
+        s.browser_executable_path = self.browser_exe_edit.text().strip()
+        s.browser_headless = self.browser_headless_check.isChecked()
 
         self._save_settings_cb(s)
         self._refresh_ffmpeg_status()

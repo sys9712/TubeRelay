@@ -1,4 +1,4 @@
-"""Multi-account YouTube OAuth 2.0 management tab."""
+"""Multi-account YouTube management tab supporting both Browser Studio (no API) and Official OAuth API."""
 
 from __future__ import annotations
 
@@ -27,37 +27,48 @@ from media_transfer.core.youtube_auth import YouTubeAccountManager
 from media_transfer.models import YouTubeAccount
 
 
-class _OAuthWorker(QThread):
+class _AuthWorker(QThread):
     succeeded = Signal(object)  # YouTubeAccount
     failed = Signal(str)
 
     def __init__(
         self,
         account_manager: YouTubeAccountManager,
-        client_secrets_path: str,
+        mode: str,
+        client_secrets_path: str = "",
+        configured_browser: str = "",
         custom_label: str = "",
         existing_account_id: str = "",
     ) -> None:
         super().__init__()
         self._account_manager = account_manager
+        self._mode = mode
         self._client_secrets_path = client_secrets_path
+        self._configured_browser = configured_browser
         self._custom_label = custom_label
         self._existing_account_id = existing_account_id
 
     def run(self) -> None:
         try:
-            acc = self._account_manager.authorize_account(
-                client_secrets_path=self._client_secrets_path,
-                custom_label=self._custom_label,
-                existing_account_id=self._existing_account_id,
-            )
+            if self._mode == "browser":
+                acc = self._account_manager.authorize_browser_account(
+                    custom_label=self._custom_label,
+                    existing_account_id=self._existing_account_id,
+                    configured_browser=self._configured_browser,
+                )
+            else:
+                acc = self._account_manager.authorize_account(
+                    client_secrets_path=self._client_secrets_path,
+                    custom_label=self._custom_label,
+                    existing_account_id=self._existing_account_id,
+                )
             self.succeeded.emit(acc)
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
 class AccountsTab(QWidget):
-    """Manage multiple YouTube accounts and local OAuth client_secrets.json."""
+    """Manage multiple YouTube accounts using either Browser Studio login (no API) or Official OAuth API."""
 
     accounts_changed = Signal()
 
@@ -72,7 +83,7 @@ class AccountsTab(QWidget):
         self._settings_provider = settings_provider
         self._save_settings_cb = save_settings_cb
         self._account_manager = account_manager
-        self._oauth_worker: _OAuthWorker | None = None
+        self._auth_worker: _AuthWorker | None = None
 
         self._build_ui()
         self.refresh_table()
@@ -82,52 +93,40 @@ class AccountsTab(QWidget):
         layout.setSpacing(14)
         layout.setContentsMargins(14, 14, 14, 14)
 
-        # --- OAuth Client Secrets ---
-        secrets_group = QGroupBox("步驟 1：匯入 Google Desktop OAuth 憑證 (client_secrets.json)")
-        secrets_layout = QVBoxLayout(secrets_group)
-
-        hint = QLabel(
-            "本軟體為純單機版（不架設後端伺服器）。請至 Google Cloud Console 啟用「YouTube Data API v3」，"
-            "建立「電腦版應用程式 (Desktop app)」OAuth 用戶端並下載 JSON 檔匯入於此。"
-        )
-        hint.setWordWrap(True)
-        secrets_layout.addWidget(hint)
-
-        row = QHBoxLayout()
-        self.secrets_edit = QLineEdit(self._settings_provider().client_secrets_path)
-        self.secrets_edit.setPlaceholderText("尚未選擇 client_secrets.json...")
-        row.addWidget(self.secrets_edit, stretch=1)
-
-        browse_btn = QPushButton("匯入 client_secrets.json")
-        browse_btn.clicked.connect(self._pick_client_secrets)
-        row.addWidget(browse_btn)
-        secrets_layout.addLayout(row)
-
-        layout.addWidget(secrets_group)
-
-        # --- Accounts List ---
-        acc_group = QGroupBox("步驟 2：管理已授權的 YouTube 帳號（支援多帳號切換上傳）")
+        # --- Accounts List (Primary) ---
+        acc_group = QGroupBox("YouTube 帳號管理（支援「免 Google Cloud 瀏覽器模式」與「官方 API 模式」多帳號切換）")
         acc_layout = QVBoxLayout(acc_group)
 
-        toolbar = QHBoxLayout()
-        self.add_btn = QPushButton("＋ 新增 / 登入 YouTube 帳號")
-        self.add_btn.setObjectName("primaryButton")
-        self.add_btn.clicked.connect(self._add_account)
-        toolbar.addWidget(self.add_btn)
+        mode_hint = QLabel(
+            "• 瀏覽器登入（推薦、免申請 API）：直接開啟本機 Chrome/Edge 登入 YouTube Studio，無每日 6 支影片配額限制，可直接設公開/不公開。\n"
+            "• 官方 API 登入（選用）：需於下方匯入免費 Google Cloud client_secrets.json，背景純 API 續傳不開瀏覽器。"
+        )
+        mode_hint.setWordWrap(True)
+        acc_layout.addWidget(mode_hint)
 
-        reauth_btn = QPushButton("重新授權選取帳號")
+        toolbar = QHBoxLayout()
+        self.add_browser_btn = QPushButton("＋ 瀏覽器登入（免 Google Cloud）")
+        self.add_browser_btn.setObjectName("primaryButton")
+        self.add_browser_btn.clicked.connect(self._add_browser_account)
+        toolbar.addWidget(self.add_browser_btn)
+
+        self.add_api_btn = QPushButton("＋ 官方 API 授權登入")
+        self.add_api_btn.clicked.connect(self._add_api_account)
+        toolbar.addWidget(self.add_api_btn)
+
+        reauth_btn = QPushButton("重新登入選取帳號")
         reauth_btn.clicked.connect(self._reauth_selected)
         toolbar.addWidget(reauth_btn)
 
-        default_btn = QPushButton("設為預設帳號")
+        default_btn = QPushButton("設為預設")
         default_btn.clicked.connect(self._set_default_selected)
         toolbar.addWidget(default_btn)
 
-        rename_btn = QPushButton("修改備註標籤")
+        rename_btn = QPushButton("修改標籤")
         rename_btn.clicked.connect(self._rename_selected)
         toolbar.addWidget(rename_btn)
 
-        remove_btn = QPushButton("移除帳號")
+        remove_btn = QPushButton("移除")
         remove_btn.setObjectName("dangerButton")
         remove_btn.clicked.connect(self._remove_selected)
         toolbar.addWidget(remove_btn)
@@ -135,9 +134,9 @@ class AccountsTab(QWidget):
         toolbar.addStretch(1)
         acc_layout.addLayout(toolbar)
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["備註標籤", "YouTube 頻道名稱", "Channel ID", "預設", "授權狀態"]
+            ["驗證模式", "備註標籤", "YouTube 頻道名稱", "Channel ID", "預設", "登入狀態"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -146,13 +145,30 @@ class AccountsTab(QWidget):
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
 
         acc_layout.addWidget(self.table)
         layout.addWidget(acc_group, stretch=1)
+
+        # --- Optional OAuth Client Secrets ---
+        secrets_group = QGroupBox("選用：官方 API 模式憑證 (client_secrets.json) — 若只用「瀏覽器登入」可完全略過")
+        secrets_layout = QVBoxLayout(secrets_group)
+
+        row = QHBoxLayout()
+        self.secrets_edit = QLineEdit(self._settings_provider().client_secrets_path)
+        self.secrets_edit.setPlaceholderText("選填：從 Google Cloud Console 下載的 Desktop OAuth client_secrets.json...")
+        row.addWidget(self.secrets_edit, stretch=1)
+
+        browse_btn = QPushButton("匯入 client_secrets.json")
+        browse_btn.clicked.connect(self._pick_client_secrets)
+        row.addWidget(browse_btn)
+        secrets_layout.addLayout(row)
+
+        layout.addWidget(secrets_group)
 
     def _pick_client_secrets(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -172,20 +188,25 @@ class AccountsTab(QWidget):
         self.table.setRowCount(0)
         for row, acc in enumerate(accounts):
             self.table.insertRow(row)
-            label_item = QTableWidgetItem(acc.custom_label or "—")
-            label_item.setData(Qt.ItemDataRole.UserRole, acc.account_id)
-            self.table.setItem(row, 0, label_item)
-            self.table.setItem(row, 1, QTableWidgetItem(acc.channel_title))
-            self.table.setItem(row, 2, QTableWidgetItem(acc.channel_id or "—"))
+
+            mode_item = QTableWidgetItem(acc.mode_enum.label)
+            mode_item.setData(Qt.ItemDataRole.UserRole, acc.account_id)
+            mode_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table.setItem(row, 0, mode_item)
+
+            self.table.setItem(row, 1, QTableWidgetItem(acc.custom_label or "—"))
+            self.table.setItem(row, 2, QTableWidgetItem(acc.channel_title))
+            self.table.setItem(row, 3, QTableWidgetItem(acc.channel_id or "—"))
 
             def_item = QTableWidgetItem("★ 預設" if acc.is_default else "")
             def_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 3, def_item)
+            self.table.setItem(row, 4, def_item)
 
-            has_token = self._account_manager.has_valid_token_file(acc)
-            status_item = QTableWidgetItem("已授權" if has_token else "缺少 Token")
+            ready = self._account_manager.has_valid_token_file(acc)
+            status_text = "已就緒" if ready else "需重新登入"
+            status_item = QTableWidgetItem(status_text)
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 4, status_item)
+            self.table.setItem(row, 5, status_item)
 
     def _selected_account_id(self) -> str:
         row = self.table.currentRow()
@@ -194,64 +215,89 @@ class AccountsTab(QWidget):
         item = self.table.item(row, 0)
         return item.data(Qt.ItemDataRole.UserRole) if item else ""
 
-    def _start_oauth(self, custom_label: str = "", existing_account_id: str = "") -> None:
-        secrets_path = self.secrets_edit.text().strip()
-        if not secrets_path:
-            QMessageBox.warning(
-                self,
-                "尚未匯入憑證",
-                "請先在上方選擇 Google Cloud Console 下載的 client_secrets.json 憑證檔。",
-            )
-            return
-        if self._oauth_worker and self._oauth_worker.isRunning():
-            QMessageBox.information(self, "授權進行中", "請先完成目前瀏覽器視窗中的 Google 授權。")
+    def _set_auth_buttons_busy(self, busy: bool) -> None:
+        self.add_browser_btn.setEnabled(not busy)
+        self.add_api_btn.setEnabled(not busy)
+        self.add_browser_btn.setText(
+            "請在開啟的瀏覽器中完成登入..." if busy else "＋ 瀏覽器登入（免 Google Cloud）"
+        )
+
+    def _start_auth(self, mode: str, custom_label: str = "", existing_account_id: str = "") -> None:
+        if mode == "api":
+            secrets_path = self.secrets_edit.text().strip()
+            if not secrets_path:
+                QMessageBox.warning(
+                    self,
+                    "尚未匯入憑證",
+                    "使用「官方 API」模式需先在下方匯入 client_secrets.json。\n"
+                    "若不想申請 Google Cloud，請改點「＋ 瀏覽器登入（免 Google Cloud）」。",
+                )
+                return
+        else:
+            secrets_path = ""
+
+        if self._auth_worker and self._auth_worker.isRunning():
+            QMessageBox.information(self, "登入進行中", "請先完成目前瀏覽器視窗中的登入流程。")
             return
 
-        self.add_btn.setEnabled(False)
-        self.add_btn.setText("等待瀏覽器完成授權...")
+        self._set_auth_buttons_busy(True)
+        settings = self._settings_provider()
 
-        self._oauth_worker = _OAuthWorker(
+        self._auth_worker = _AuthWorker(
             account_manager=self._account_manager,
+            mode=mode,
             client_secrets_path=secrets_path,
+            configured_browser=settings.browser_executable_path,
             custom_label=custom_label,
             existing_account_id=existing_account_id,
         )
-        self._oauth_worker.succeeded.connect(self._on_oauth_success)
-        self._oauth_worker.failed.connect(self._on_oauth_failed)
-        self._oauth_worker.start()
+        self._auth_worker.succeeded.connect(self._on_auth_success)
+        self._auth_worker.failed.connect(self._on_auth_failed)
+        self._auth_worker.start()
 
-    def _on_oauth_success(self, account: YouTubeAccount) -> None:
-        self.add_btn.setEnabled(True)
-        self.add_btn.setText("＋ 新增 / 登入 YouTube 帳號")
+    def _on_auth_success(self, account: YouTubeAccount) -> None:
+        self._set_auth_buttons_busy(False)
         self.refresh_table()
         self.accounts_changed.emit()
         QMessageBox.information(
             self,
-            "授權成功",
-            f"已成功登入 YouTube 頻道：{account.display_name}",
+            "登入成功",
+            f"已成功綁定 YouTube 頻道：{account.display_name}",
         )
 
-    def _on_oauth_failed(self, error_msg: str) -> None:
-        self.add_btn.setEnabled(True)
-        self.add_btn.setText("＋ 新增 / 登入 YouTube 帳號")
-        QMessageBox.critical(self, "授權失敗", error_msg)
+    def _on_auth_failed(self, error_msg: str) -> None:
+        self._set_auth_buttons_busy(False)
+        QMessageBox.critical(self, "登入失敗", error_msg)
 
-    def _add_account(self) -> None:
+    def _add_browser_account(self) -> None:
         label, ok = QInputDialog.getText(
             self,
-            "新增 YouTube 帳號",
+            "瀏覽器登入 YouTube 帳號（免 Google Cloud）",
+            "請輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳號）：\n"
+            "按下確定後會自動開啟瀏覽器前往 YouTube Studio，請登入目標帳號並選擇頻道。",
+        )
+        if not ok:
+            return
+        self._start_auth(mode="browser", custom_label=label.strip())
+
+    def _add_api_account(self) -> None:
+        label, ok = QInputDialog.getText(
+            self,
+            "官方 API 授權 YouTube 帳號",
             "請輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳號）：",
         )
         if not ok:
             return
-        self._start_oauth(custom_label=label.strip())
+        self._start_auth(mode="api", custom_label=label.strip())
 
     def _reauth_selected(self) -> None:
         acc_id = self._selected_account_id()
         if not acc_id:
             QMessageBox.information(self, "提示", "請先從表格中選取一個帳號。")
             return
-        self._start_oauth(existing_account_id=acc_id)
+        acc = self._account_manager.get_account(acc_id)
+        mode = acc.auth_mode if acc else "browser"
+        self._start_auth(mode=mode, existing_account_id=acc_id)
 
     def _set_default_selected(self) -> None:
         acc_id = self._selected_account_id()
@@ -283,7 +329,7 @@ class AccountsTab(QWidget):
         reply = QMessageBox.question(
             self,
             "確認移除",
-            "確定要移除此 YouTube 帳號與本機授權 Token 嗎？",
+            "確定要移除此 YouTube 帳號與本機登入資料嗎？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:

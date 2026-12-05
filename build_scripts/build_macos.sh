@@ -16,6 +16,8 @@ pyinstaller \
   --osx-bundle-identifier "com.tuberelay.desktop" \
   --paths "src" \
   --collect-submodules "yt_dlp" \
+  --collect-submodules "playwright" \
+  --collect-data "playwright" \
   --collect-data "googleapiclient" \
   "src/media_transfer/app.py"
 

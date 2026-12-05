@@ -1,4 +1,4 @@
-"""YouTube Data API v3 resumable video uploader with progress and cancellation."""
+"""Unified YouTube uploader supporting both Official API v3 and Browser Studio modes."""
 
 from __future__ import annotations
 
@@ -14,6 +14,11 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
 from media_transfer.core.youtube_auth import YouTubeAccountManager
+from media_transfer.core.youtube_browser_uploader import (
+    BrowserUploadCancelled,
+    BrowserUploadError,
+    upload_video_via_browser,
+)
 from media_transfer.models import UploadOptions
 
 RETRIABLE_STATUS_CODES = {500, 502, 503, 504}
@@ -42,22 +47,48 @@ def upload_video_to_youtube(
     options: UploadOptions,
     fallback_title: str = "",
     fallback_description: str = "",
+    browser_executable_path: str = "",
+    browser_headless: bool = False,
     progress_callback: Optional[Callable[[float, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> YouTubeUploadResult:
-    """Upload a local video file to the specified YouTube account using resumable chunks."""
+    """Upload a local video file to the specified YouTube account (API or Browser mode)."""
     src = Path(video_path)
     if not src.is_file():
         raise YouTubeUploadError(f"找不到要上傳的影片檔案：{video_path}")
 
     account_id = options.account_id
-    if not account_id:
-        default_acc = account_manager.get_default_account()
-        if not default_acc:
-            raise YouTubeUploadError("尚未設定任何 YouTube 帳號，請先於「YouTube 帳號管理」登入帳號。")
-        account_id = default_acc.account_id
+    account = (
+        account_manager.get_account(account_id)
+        if account_id
+        else account_manager.get_default_account()
+    )
+    if account is None:
+        raise YouTubeUploadError("尚未設定任何 YouTube 帳號，請先於「YouTube 帳號管理」登入帳號。")
 
-    creds = account_manager.get_credentials(account_id)
+    # Dispatch to Browser Studio uploader if this account was logged in via browser mode
+    if account.auth_mode == "browser":
+        try:
+            video_id, video_url, title = upload_video_via_browser(
+                profile_dir=str(account_manager.profile_path_for(account)),
+                channel_id=account.channel_id,
+                video_path=str(src),
+                options=options,
+                fallback_title=fallback_title,
+                fallback_description=fallback_description,
+                configured_browser=browser_executable_path,
+                headless=browser_headless,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            return YouTubeUploadResult(video_id=video_id, url=video_url, title=title)
+        except BrowserUploadCancelled as exc:
+            raise YouTubeUploadCancelled(str(exc)) from exc
+        except BrowserUploadError as exc:
+            raise YouTubeUploadError(str(exc)) from exc
+
+    # Official YouTube Data API v3 resumable upload
+    creds = account_manager.get_credentials(account.account_id)
     youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
 
     title = (options.title_override or fallback_title or src.stem).strip()[:100]

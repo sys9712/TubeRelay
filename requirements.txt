@@ -4,3 +4,4 @@ google-api-python-client>=2.140.0
 google-auth>=2.32.0
 google-auth-oauthlib>=1.2.1
 platformdirs>=4.2.2
+playwright>=1.48.0

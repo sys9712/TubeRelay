@@ -42,3 +42,48 @@ def test_authorize_fails_without_valid_client_secrets(tmp_path: Path) -> None:
     mgr = YouTubeAccountManager(cfg)
     with pytest.raises(YouTubeAuthError):
         mgr.authorize_account(str(tmp_path / "missing.json"))
+
+
+def test_browser_account_login_and_upload_dispatch(tmp_path: Path, monkeypatch) -> None:
+    from media_transfer.core import youtube_auth, youtube_uploader
+    from media_transfer.models import UploadOptions
+
+    cfg = ConfigManager(base_dir=tmp_path)
+    mgr = YouTubeAccountManager(cfg)
+
+    def fake_login(profile_dir: str, configured_browser: str = ""):
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
+        (Path(profile_dir) / "Cookies").write_text("session", encoding="utf-8")
+        return "UCbrowser123", "My Browser Channel"
+
+    monkeypatch.setattr(youtube_auth, "login_youtube_studio_profile", fake_login)
+
+    acc = mgr.authorize_browser_account(custom_label="免API主帳")
+    assert acc.auth_mode == "browser"
+    assert acc.channel_id == "UCbrowser123"
+    assert mgr.has_valid_token_file(acc) is True
+
+    fake_video = tmp_path / "clip.mp4"
+    fake_video.write_bytes(b"mp4")
+
+    called = {}
+
+    def fake_browser_upload(**kwargs):
+        called.update(kwargs)
+        return "vid98765432", "https://www.youtube.com/watch?v=vid98765432", "My Clip"
+
+    monkeypatch.setattr(youtube_uploader, "upload_video_via_browser", fake_browser_upload)
+
+    res = youtube_uploader.upload_video_to_youtube(
+        account_manager=mgr,
+        video_path=str(fake_video),
+        options=UploadOptions(enabled=True, account_id=acc.account_id, title_override="My Clip"),
+    )
+    assert res.video_id == "vid98765432"
+    assert called["channel_id"] == "UCbrowser123"
+
+    # Removing browser account cleans up its profile directory
+    prof_path = mgr.profile_path_for(acc)
+    assert prof_path.exists()
+    mgr.remove_account(acc.account_id)
+    assert not prof_path.exists()

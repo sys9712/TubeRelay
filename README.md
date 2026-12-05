@@ -43,18 +43,22 @@ python -m media_transfer
 
 ---
 
-## 設定 YouTube 指定帳號上傳（Desktop OAuth 2.0，免架設伺服器）
+## 設定 YouTube 指定帳號上傳（雙模式任選，完全免費、免架設伺服器）
 
-1. 前往 [Google Cloud Console](https://console.cloud.google.com/) 建立或選取一個專案。
+### 模式一：瀏覽器登入（推薦、免申請 Google Cloud Console）
+1. 確認電腦已安裝 **Google Chrome** 或 **Microsoft Edge**（或執行 `playwright install chromium`）。
+2. 開啟 **TubeRelay｜影流轉** → **「YouTube 帳號管理」** 分頁 → 點選 **「＋ 瀏覽器登入（免 Google Cloud）」**。
+3. 在自動開啟的瀏覽器視窗登入您的 YouTube 帳號並選擇目標頻道，進入 YouTube Studio 後程式會自動記錄獨立 Profile 並關閉視窗。
+4. **優點**：免任何 API 申請、**無每日 6 支影片配額限制**、可直接設定「公開 / 不公開 / 私人」，且支援登入多組獨立 YouTube 帳號自由切換。
+
+### 模式二：官方 API 模式（Google Cloud Desktop OAuth 2.0，免費）
+1. 前往 [Google Cloud Console](https://console.cloud.google.com/) 建立或選取一個專案（免費，不需綁信用卡）。
 2. 至 **API 和服務 → 程式庫**，啟用 **YouTube Data API v3**。
 3. 至 **API 和服務 → OAuth 同意畫面**，設定為「外部 (External)」並將要上傳的 Google 帳號加入「測試使用者 (Test users)」。
-4. 至 **API 和服務 → 憑證 → 建立憑證 → OAuth 用戶端 ID**，應用程式類型選擇 **「電腦版應用程式 (Desktop app)」**，下載 JSON 檔案（例如 `client_secrets.json`）。
-5. 開啟 **TubeRelay｜影流轉**，切換到 **「YouTube 帳號管理」** 分頁：
-   - 點選「匯入 client_secrets.json」。
-   - 點選「＋ 新增 / 登入 YouTube 帳號」，在瀏覽器中選擇目標 YouTube 帳號 / 頻道並完成授權。
-   - 可重複新增多組 YouTube 帳號，並在下載或本機上傳時自由切換目標帳號。
+4. 至 **API 和服務 → 憑證 → 建立憑證 → OAuth 用戶端 ID**，應用程式類型選擇 **「電腦版應用程式 (Desktop app)」**，下載 `client_secrets.json`。
+5. 在 **「YouTube 帳號管理」** 分頁匯入 `client_secrets.json`，點選 **「＋ 官方 API 授權登入」** 即可。
 
-> 所有設定檔與授權 Token 皆僅儲存在您的本機使用者設定目錄（Linux `~/.config/TubeRelay`、macOS `~/Library/Application Support/TubeRelay`、Windows `%LOCALAPPDATA%\TubeRelay`），不會上傳至任何第三方伺服器。
+> 所有設定檔、OAuth Token 與各帳號獨立瀏覽器 Profile 皆僅儲存在本機（Linux `~/.config/TubeRelay`、macOS `~/Library/Application Support/TubeRelay`、Windows `%LOCALAPPDATA%\TubeRelay`），絕不上傳第三方伺服器。
 
 ---
 

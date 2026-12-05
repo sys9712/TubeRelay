@@ -25,6 +25,8 @@ class AppSettings:
     default_description: str = ""
     default_made_for_kids: bool = False
     keep_local_after_upload: bool = True
+    browser_executable_path: str = ""
+    browser_headless: bool = False
 
     def __post_init__(self) -> None:
         if not self.output_dir:
@@ -32,15 +34,17 @@ class AppSettings:
 
 
 class ConfigManager:
-    """Stores application settings, OAuth client secrets, and per-account tokens locally."""
+    """Stores application settings, OAuth client secrets, tokens, and browser profiles locally."""
 
     def __init__(self, base_dir: Path | None = None) -> None:
         self.base_dir = Path(base_dir) if base_dir else Path(user_config_dir(APP_NAME))
         self.tokens_dir = self.base_dir / "tokens"
+        self.profiles_dir = self.base_dir / "browser_profiles"
         self.settings_file = self.base_dir / "settings.json"
         self.accounts_file = self.base_dir / "youtube_accounts.json"
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.tokens_dir.mkdir(parents=True, exist_ok=True)
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
 
     def load_settings(self) -> AppSettings:
         if not self.settings_file.exists():

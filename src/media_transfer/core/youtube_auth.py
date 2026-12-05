@@ -1,8 +1,9 @@
-"""Multi-account YouTube OAuth 2.0 credential manager (desktop installed app flow)."""
+"""Multi-account YouTube credential manager supporting both Official OAuth API and Browser Profile modes."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,10 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
 from media_transfer.config import ConfigManager
+from media_transfer.core.youtube_browser_uploader import (
+    BrowserUploadError,
+    login_youtube_studio_profile,
+)
 from media_transfer.models import YouTubeAccount
 
 YOUTUBE_SCOPES = [
@@ -22,17 +27,19 @@ YOUTUBE_SCOPES = [
 
 
 class YouTubeAuthError(RuntimeError):
-    """Raised when YouTube OAuth setup or authentication fails."""
+    """Raised when YouTube OAuth or browser login setup fails."""
 
 
 class YouTubeAccountManager:
-    """Manages multiple YouTube accounts and their local OAuth 2.0 tokens."""
+    """Manages multiple YouTube accounts (both Official OAuth API tokens and Browser Profiles)."""
 
     def __init__(self, config_manager: ConfigManager) -> None:
         self.config_manager = config_manager
         self.accounts_file = config_manager.accounts_file
         self.tokens_dir = config_manager.tokens_dir
+        self.profiles_dir = config_manager.profiles_dir
         self.tokens_dir.mkdir(parents=True, exist_ok=True)
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
 
     def list_accounts(self) -> list[YouTubeAccount]:
         if not self.accounts_file.exists():
@@ -96,9 +103,14 @@ class YouTubeAccountManager:
                 remaining.append(acc)
 
         if removed is not None:
-            token_path = self.tokens_dir / removed.token_filename
-            if token_path.exists():
-                token_path.unlink(missing_ok=True)
+            if removed.auth_mode == "browser":
+                prof = self.profile_path_for(removed)
+                if prof.exists():
+                    shutil.rmtree(prof, ignore_errors=True)
+            else:
+                token_path = self.token_path_for(removed)
+                if token_path.exists():
+                    token_path.unlink(missing_ok=True)
             if removed.is_default and remaining:
                 remaining[0].is_default = True
             self._save_accounts(remaining)
@@ -106,8 +118,73 @@ class YouTubeAccountManager:
     def token_path_for(self, account: YouTubeAccount) -> Path:
         return self.tokens_dir / account.token_filename
 
+    def profile_path_for(self, account: YouTubeAccount) -> Path:
+        if account.profile_dir:
+            return Path(account.profile_dir)
+        return self.profiles_dir / account.account_id
+
     def has_valid_token_file(self, account: YouTubeAccount) -> bool:
+        if account.auth_mode == "browser":
+            prof = self.profile_path_for(account)
+            return prof.is_dir() and any(prof.iterdir())
         return self.token_path_for(account).is_file()
+
+    def authorize_browser_account(
+        self,
+        custom_label: str = "",
+        existing_account_id: str = "",
+        configured_browser: str = "",
+    ) -> YouTubeAccount:
+        """Open a real browser window to YouTube Studio so user logs in without Google Cloud Console."""
+        accounts = self.list_accounts()
+        target_account: Optional[YouTubeAccount] = None
+
+        if existing_account_id:
+            for acc in accounts:
+                if acc.account_id == existing_account_id:
+                    target_account = acc
+                    break
+
+        account_id = target_account.account_id if target_account else uuid.uuid4().hex[:12]
+        profile_path = (
+            self.profile_path_for(target_account)
+            if target_account
+            else (self.profiles_dir / account_id)
+        )
+        profile_path.mkdir(parents=True, exist_ok=True)
+
+        try:
+            channel_id, channel_title = login_youtube_studio_profile(
+                profile_dir=str(profile_path),
+                configured_browser=configured_browser,
+            )
+        except BrowserUploadError as exc:
+            if target_account is None:
+                shutil.rmtree(profile_path, ignore_errors=True)
+            raise YouTubeAuthError(str(exc)) from exc
+
+        if target_account is None:
+            target_account = YouTubeAccount(
+                account_id=account_id,
+                channel_id=channel_id,
+                channel_title=channel_title,
+                custom_label=custom_label.strip(),
+                token_filename="",
+                is_default=len(accounts) == 0,
+                auth_mode="browser",
+                profile_dir=str(profile_path),
+            )
+            accounts.append(target_account)
+        else:
+            target_account.auth_mode = "browser"
+            target_account.profile_dir = str(profile_path)
+            target_account.channel_id = channel_id or target_account.channel_id
+            target_account.channel_title = channel_title or target_account.channel_title
+            if custom_label.strip():
+                target_account.custom_label = custom_label.strip()
+
+        self._save_accounts(accounts)
+        return target_account
 
     def authorize_account(
         self,
@@ -120,7 +197,8 @@ class YouTubeAccountManager:
         if not client_secrets_path or not secrets_file.is_file():
             raise YouTubeAuthError(
                 "尚未設定有效的 Google OAuth client_secrets.json 憑證檔。\n"
-                "請先在 Google Cloud Console 建立「電腦版應用程式」OAuth 憑證並匯入。"
+                "請先在 Google Cloud Console 建立「電腦版應用程式」OAuth 憑證並匯入，\n"
+                "或者直接改用「瀏覽器登入（免 Google Cloud）」模式。"
             )
 
         try:
@@ -152,7 +230,7 @@ class YouTubeAccountManager:
                     break
         elif channel_id:
             for acc in accounts:
-                if acc.channel_id == channel_id:
+                if acc.channel_id == channel_id and acc.auth_mode == "api":
                     target_account = acc
                     break
 
@@ -165,9 +243,11 @@ class YouTubeAccountManager:
                 custom_label=custom_label.strip(),
                 token_filename=f"{account_id}.json",
                 is_default=len(accounts) == 0,
+                auth_mode="api",
             )
             accounts.append(target_account)
         else:
+            target_account.auth_mode = "api"
             target_account.channel_id = channel_id or target_account.channel_id
             target_account.channel_title = channel_title or target_account.channel_title
             if custom_label.strip():
@@ -193,7 +273,7 @@ class YouTubeAccountManager:
         return "", "未命名 YouTube 頻道"
 
     def get_credentials(self, account_id: str) -> Credentials:
-        """Load and auto-refresh OAuth credentials for the specified account."""
+        """Load and auto-refresh OAuth credentials for the specified API account."""
         account = self.get_account(account_id)
         if account is None:
             raise YouTubeAuthError("指定的 YouTube 帳號不存在，請先在「YouTube 帳號管理」新增帳號。")
