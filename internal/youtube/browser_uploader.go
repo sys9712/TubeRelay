@@ -406,14 +406,50 @@ func uploadViaBrowserCDP(
 		onProgress(10, "已送出影片檔，等待詳情表單")
 	}
 
-	// Wait for title textbox
-	titleSel := `#title-textarea #textbox[contenteditable="true"]`
-	if err := chromedp.Run(tabCtx, chromedp.WaitVisible(titleSel, chromedp.ByQuery)); err != nil {
-		return "", "", "", fmt.Errorf("等待影片標題表單逾時：%w", err)
-	}
-	logf("填寫標題、說明與隱私權設定...")
+	const deepQueryJS = `
+		function deepQuery(root, sel) {
+			try {
+				const direct = root.querySelector(sel);
+				if (direct) return direct;
+			} catch (e) {}
+			for (const el of root.querySelectorAll('*')) {
+				if (el.shadowRoot) {
+					const found = deepQuery(el.shadowRoot, sel);
+					if (found) return found;
+				}
+			}
+			return null;
+		}
+	`
 
-	// Fill title, description, made-for-kids, and privacy via JS + clicks
+	// Wait up to 45s for title textbox (piercing Shadow DOM)
+	titleSel := `#title-textarea #textbox[contenteditable="true"], ytcp-social-suggestions-textbox#title-textarea #textbox, #textbox[contenteditable="true"]`
+	titleDeadline := time.Now().Add(45 * time.Second)
+	titleReady := false
+	for time.Now().Before(titleDeadline) {
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
+		var found bool
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const el = deepQuery(document, %q);
+			return !!(el && el.offsetParent !== null);
+		})()`, deepQueryJS, titleSel), &found))
+		if found {
+			titleReady = true
+			break
+		}
+		time.Sleep(800 * time.Millisecond)
+	}
+	if !titleReady {
+		var bodySnippet string
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(`((document.body && document.body.innerText) || "").replace(/\s+/g, " ").trim().slice(0, 260)`, &bodySnippet))
+		return "", "", "", fmt.Errorf("等待影片詳情表單逾時（摘要：%s）", bodySnippet)
+	}
+
+	logf("填寫標題、說明、標籤與隱私權設定...")
+
 	privVal := strings.ToUpper(opts.PrivacyStatus)
 	if privVal == "" {
 		privVal = "PRIVATE"
@@ -423,52 +459,131 @@ func uploadViaBrowserCDP(
 		kidsName = "VIDEO_MADE_FOR_KIDS_MFK"
 	}
 
-	_ = chromedp.Run(tabCtx,
-		chromedp.Click(titleSel, chromedp.ByQuery),
-		chromedp.Evaluate(fmt.Sprintf(`(() => {
-			const el = document.querySelector(%q);
-			if (el) { el.textContent = %q; el.dispatchEvent(new Event('input', {bubbles: true})); }
-		})()`, titleSel, title), nil),
-	)
-	if desc != "" {
-		descSel := `#description-textarea #textbox[contenteditable="true"]`
+	// Fill title, description, and Made for Kids via Shadow-DOM deepQuery
+	_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+		%s
+		const titleEl = deepQuery(document, %q);
+		if (titleEl) {
+			titleEl.focus();
+			titleEl.textContent = %q;
+			titleEl.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+			titleEl.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+		}
+		if (%q !== "") {
+			const descEl = deepQuery(document, '#description-textarea #textbox[contenteditable="true"]');
+			if (descEl) {
+				descEl.focus();
+				descEl.textContent = %q;
+				descEl.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+			}
+		}
+		const kidsBtn = deepQuery(document, 'tp-yt-paper-radio-button[name="%s"]');
+		if (kidsBtn) kidsBtn.click();
+	})()`, deepQueryJS, titleSel, title, desc, desc, kidsName), nil))
+
+	// Fill Tags if provided
+	if len(opts.Tags) > 0 {
+		joinedTags := strings.Join(opts.Tags, ",")
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
-			const el = document.querySelector(%q);
-			if (el) { el.textContent = %q; el.dispatchEvent(new Event('input', {bubbles: true})); }
-		})()`, descSel, desc), nil))
+			%s
+			const toggle = deepQuery(document, '#toggle-button');
+			if (toggle) toggle.click();
+		})()`, deepQueryJS), nil))
+		time.Sleep(600 * time.Millisecond)
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const tagInput = deepQuery(document, '#tags-container input#text-input, ytcp-free-text-chip-bar input#text-input');
+			if (tagInput) {
+				tagInput.focus();
+				tagInput.value = %q;
+				tagInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+				tagInput.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true}));
+			}
+		})()`, deepQueryJS, joinedTags), nil))
 	}
 
-	_ = chromedp.Run(tabCtx, chromedp.Click(fmt.Sprintf(`tp-yt-paper-radio-button[name="%s"]`, kidsName), chromedp.ByQuery))
-
-	// Click Next x3 to reach Visibility
-	for i := 0; i < 3; i++ {
-		_ = chromedp.Run(tabCtx,
-			chromedp.WaitVisible(`#next-button`, chromedp.ByQuery),
-			chromedp.Click(`#next-button`, chromedp.ByQuery),
-		)
+	// Click Next x3 to reach Visibility (bounded 15s wait per step)
+	for step := 1; step <= 3; step++ {
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
+		clicked := false
+		stepDeadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(stepDeadline) {
+			var ok bool
+			_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+				%s
+				const btn = deepQuery(document, '#next-button');
+				if (btn && !btn.disabled && btn.offsetParent !== null) {
+					btn.click();
+					return true;
+				}
+				return false;
+			})()`, deepQueryJS), &ok))
+			if ok {
+				clicked = true
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if !clicked {
+			logf(fmt.Sprintf("第 %d 次「繼續」按鈕未找到，嘗試直接檢查瀏覽權限頁...", step))
+			break
+		}
 		time.Sleep(900 * time.Millisecond)
 	}
 
-	// Select visibility
-	privSel := fmt.Sprintf(`tp-yt-paper-radio-button[name="%s"]`, privVal)
-	if err := chromedp.Run(tabCtx,
-		chromedp.WaitVisible(privSel, chromedp.ByQuery),
-		chromedp.Click(privSel, chromedp.ByQuery),
-	); err != nil {
-		return "", "", "", fmt.Errorf("設定隱私權失敗：%w", err)
+	// Select visibility (PRIVATE / UNLISTED / PUBLIC) with 20s wait
+	privSelected := false
+	privDeadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(privDeadline) {
+		var ok bool
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const btn = deepQuery(document, 'tp-yt-paper-radio-button[name="%s"]');
+			if (btn && btn.offsetParent !== null) {
+				btn.click();
+				return true;
+			}
+			return false;
+		})()`, deepQueryJS, privVal), &ok))
+		if ok {
+			privSelected = true
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
+	if !privSelected {
+		return "", "", "", fmt.Errorf("找不到隱私權選項 (%s)", privVal)
+	}
+	logf("已選擇隱私權：" + privVal + "，等待上傳進度完成...")
 
-	// Monitor upload progress until finished
+	// Monitor upload progress until finished uploading
 	var videoID, videoURL string
 	upDeadline := time.Now().Add(60 * time.Minute)
+	lastLogPct := -1
 	for time.Now().Before(upDeadline) {
 		if ctx.Err() != nil {
 			return "", "", "", ctx.Err()
 		}
 		var href, label string
+		var doneEnabled bool
 		_ = chromedp.Run(tabCtx,
-			chromedp.Evaluate(`(document.querySelector("a.style-scope.ytcp-video-info") && document.querySelector("a.style-scope.ytcp-video-info").getAttribute("href")) || ""`, &href),
-			chromedp.Evaluate(`(document.querySelector("span.progress-label") && document.querySelector("span.progress-label").innerText.trim()) || ""`, &label),
+			chromedp.Evaluate(fmt.Sprintf(`(() => {
+				%s
+				const a = deepQuery(document, 'a.style-scope.ytcp-video-info, a[href*="youtu.be/"]');
+				return (a && a.getAttribute('href')) || '';
+			})()`, deepQueryJS), &href),
+			chromedp.Evaluate(fmt.Sprintf(`(() => {
+				%s
+				const s = deepQuery(document, 'span.progress-label, ytcp-video-upload-progress .progress-label');
+				return (s && s.innerText && s.innerText.trim()) || '';
+			})()`, deepQueryJS), &label),
+			chromedp.Evaluate(fmt.Sprintf(`(() => {
+				%s
+				const b = deepQuery(document, '#done-button');
+				return !!(b && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+			})()`, deepQueryJS), &doneEnabled),
 		)
 		if videoID == "" && href != "" {
 			if m := reVideoID.FindStringSubmatch(href); m != nil {
@@ -477,30 +592,55 @@ func uploadViaBrowserCDP(
 			}
 		}
 		if m := rePercent.FindStringSubmatch(label); m != nil {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil && onProgress != nil {
-				if v > 98 {
-					v = 98
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+				if onProgress != nil {
+					p := v
+					if p > 98 {
+						p = 98
+					}
+					onProgress(p, fmt.Sprintf("瀏覽器上傳中 %.0f%%", p))
 				}
-				onProgress(v, fmt.Sprintf("瀏覽器上傳中 %.0f%%", v))
+				if int(v)/20 > lastLogPct {
+					lastLogPct = int(v) / 20
+					logf(fmt.Sprintf("上傳進度：%s", label))
+				}
 			}
 		}
 		low := strings.ToLower(label)
-		if (strings.Contains(low, "checks complete") || strings.Contains(low, "processing") ||
+		isUploading := strings.Contains(low, "uploading") || strings.Contains(low, "正在上傳") || strings.Contains(low, "上傳中")
+		doneSignal := strings.Contains(low, "checks complete") || strings.Contains(low, "processing") ||
 			strings.Contains(low, "upload complete") || strings.Contains(low, "上傳完成") ||
 			strings.Contains(low, "正在處理") || strings.Contains(low, "檢查完成") ||
-			strings.Contains(low, "sd") || strings.Contains(low, "hd")) &&
-			!strings.Contains(low, "uploading") && !strings.Contains(low, "正在上傳") {
+			strings.Contains(low, "處理完畢") || strings.Contains(low, "已處理") ||
+			strings.Contains(low, "sd") || strings.Contains(low, "hd")
+		if (doneSignal && !isUploading) || (doneEnabled && label == "" && videoID != "") {
 			break
 		}
 		time.Sleep(2 * time.Second)
 	}
 
 	logf("點擊儲存 / 發布...")
-	if err := chromedp.Run(tabCtx,
-		chromedp.WaitVisible(`#done-button`, chromedp.ByQuery),
-		chromedp.Click(`#done-button`, chromedp.ByQuery),
-	); err != nil {
-		return "", "", "", fmt.Errorf("點擊發布按鈕失敗：%w", err)
+	doneClicked := false
+	doneDeadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(doneDeadline) {
+		var ok bool
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const b = deepQuery(document, '#done-button');
+			if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+				b.click();
+				return true;
+			}
+			return false;
+		})()`, deepQueryJS), &ok))
+		if ok {
+			doneClicked = true
+			break
+		}
+		time.Sleep(600 * time.Millisecond)
+	}
+	if !doneClicked {
+		return "", "", "", fmt.Errorf("點擊發布/儲存按鈕失敗（#done-button 無法點擊）")
 	}
 	time.Sleep(3 * time.Second)
 
