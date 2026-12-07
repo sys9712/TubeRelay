@@ -154,6 +154,10 @@ class UploadOptions:
     category_id: str = "22"  # People & Blogs
     made_for_kids: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.privacy_status, PrivacyStatus):
+            self.privacy_status = PrivacyStatus(str(self.privacy_status))
+
 
 @dataclass
 class MediaTask:
@@ -173,3 +177,9 @@ class MediaTask:
     youtube_url: str = ""
     error_message: str = ""
     source_local_file: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.output_format, OutputFormat):
+            self.output_format = OutputFormat(str(self.output_format))
+        if not isinstance(self.status, TaskStatus):
+            self.status = TaskStatus(str(self.status))

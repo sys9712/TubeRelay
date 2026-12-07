@@ -19,6 +19,22 @@ def test_main_window_offscreen_smoke(tmp_path: Path) -> None:
     win.download_tab.refresh_accounts()
     win.local_tools_tab.refresh_accounts()
     win.accounts_tab.refresh_table()
+
+    # PySide6 QComboBox converts (str, Enum) to plain str; MediaTask & UploadOptions must coerce back
+    from media_transfer.models import MediaTask, OutputFormat, PrivacyStatus, UploadOptions
+
+    raw_fmt = win.download_tab.format_combo.currentData()
+    raw_priv = win.download_tab.privacy_combo.currentData()
+    t = MediaTask(
+        url="https://example.com/v",
+        output_dir=str(tmp_path),
+        output_format=raw_fmt,
+        upload_options=UploadOptions(enabled=True, privacy_status=raw_priv),
+    )
+    assert isinstance(t.output_format, OutputFormat)
+    assert t.output_format.is_audio_only is False
+    assert isinstance(t.upload_options.privacy_status, PrivacyStatus)
+
     win.close()
     app.processEvents()
 

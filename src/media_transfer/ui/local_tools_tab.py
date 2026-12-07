@@ -191,7 +191,7 @@ class LocalToolsTab(QWidget):
             title_override=self.title_edit.text().strip(),
             description=self.desc_edit.toPlainText().strip(),
             tags=tags,
-            privacy_status=self.privacy_combo.currentData(),
+            privacy_status=PrivacyStatus(self.privacy_combo.currentData()),
             category_id=settings.default_category_id,
             made_for_kids=self.kids_check.isChecked(),
         )
@@ -199,7 +199,7 @@ class LocalToolsTab(QWidget):
         task = MediaTask(
             url=f"local://{Path(src_path).name}",
             output_dir=self.out_dir_edit.text().strip() or settings.output_dir,
-            output_format=self.format_combo.currentData(),
+            output_format=OutputFormat(self.format_combo.currentData()),
             upload_options=upload_opts,
             title=self.title_edit.text().strip() or Path(src_path).stem,
             source_local_file=src_path,

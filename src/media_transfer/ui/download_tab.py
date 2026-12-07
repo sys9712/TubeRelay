@@ -309,7 +309,7 @@ class DownloadTab(QWidget):
             return
 
         output_dir = self.output_dir_edit.text().strip() or self._settings_provider().output_dir
-        output_format: OutputFormat = self.format_combo.currentData()
+        output_format = OutputFormat(self.format_combo.currentData())
         auto_upload = self.auto_upload_check.isChecked()
         account_id = self.account_combo.currentData() or ""
 
@@ -331,7 +331,7 @@ class DownloadTab(QWidget):
                 account_id=account_id,
                 description=settings.default_description,
                 tags=default_tags,
-                privacy_status=self.privacy_combo.currentData(),
+                privacy_status=PrivacyStatus(self.privacy_combo.currentData()),
                 category_id=settings.default_category_id,
                 made_for_kids=settings.default_made_for_kids,
             )
@@ -377,7 +377,7 @@ class DownloadTab(QWidget):
             title_override=old_task.title,
             description=settings.default_description,
             tags=default_tags,
-            privacy_status=self.privacy_combo.currentData(),
+            privacy_status=PrivacyStatus(self.privacy_combo.currentData()),
             category_id=settings.default_category_id,
             made_for_kids=settings.default_made_for_kids,
         )
