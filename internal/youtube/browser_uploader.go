@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,17 @@ var (
 	rePercent   = regexp.MustCompile(`(\d{1,3})\s*%`)
 )
 
+func desktopChromeUserAgent() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	case "darwin":
+		return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	default:
+		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	}
+}
+
 func buildChromedpAllocator(parent context.Context, profileDir, configuredBrowser string, headless bool) (context.Context, context.CancelFunc, error) {
 	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		return nil, nil, err
@@ -37,6 +49,7 @@ func buildChromedpAllocator(parent context.Context, profileDir, configuredBrowse
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(exe),
 		chromedp.UserDataDir(profileDir),
+		chromedp.UserAgent(desktopChromeUserAgent()),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("enable-automation", false),
 		chromedp.Flag("no-first-run", true),
