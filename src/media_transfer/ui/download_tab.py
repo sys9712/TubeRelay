@@ -207,7 +207,7 @@ class DownloadTab(QWidget):
         self.table.setColumnWidth(3, 180)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(5, 190)
+        self.table.setColumnWidth(5, 230)
 
         queue_layout.addWidget(self.table)
 
@@ -356,6 +356,41 @@ class DownloadTab(QWidget):
         )
         self._queue_manager.enqueue(new_task)
 
+    def _upload_completed_task(self, old_task: MediaTask) -> None:
+        account_id = self.account_combo.currentData() or ""
+        if not account_id:
+            default_acc = self._account_manager.get_default_account()
+            account_id = default_acc.account_id if default_acc else ""
+        if not account_id:
+            QMessageBox.warning(
+                self,
+                "尚未設定 YouTube 帳號",
+                "請先前往「YouTube 帳號管理」分頁登入至少一個 YouTube 帳號。",
+            )
+            return
+
+        settings = self._settings_provider()
+        default_tags = [t.strip() for t in settings.default_tags.split(",") if t.strip()]
+        upload_opts = UploadOptions(
+            enabled=True,
+            account_id=account_id,
+            title_override=old_task.title,
+            description=settings.default_description,
+            tags=default_tags,
+            privacy_status=self.privacy_combo.currentData(),
+            category_id=settings.default_category_id,
+            made_for_kids=settings.default_made_for_kids,
+        )
+        upload_task = MediaTask(
+            url=f"local://{Path(old_task.output_path).name}",
+            output_dir=old_task.output_dir,
+            output_format=old_task.output_format,
+            upload_options=upload_opts,
+            title=old_task.title,
+            source_local_file=old_task.output_path,
+        )
+        self._queue_manager.enqueue(upload_task)
+
     def update_task_row(self, task: MediaTask) -> None:
         """Thread-safe slot called on the UI thread when a task updates."""
         is_new_row = task.task_id not in self._row_by_task_id
@@ -445,6 +480,11 @@ class DownloadTab(QWidget):
                 open_btn = QPushButton("資料夾")
                 open_btn.clicked.connect(lambda: open_path_in_file_manager(task.output_path))
                 h.addWidget(open_btn)
+                if not task.youtube_url:
+                    up_btn = QPushButton("上傳 YouTube")
+                    up_btn.setObjectName("primaryButton")
+                    up_btn.clicked.connect(lambda: self._upload_completed_task(task))
+                    h.addWidget(up_btn)
             if task.youtube_url:
                 yt_btn = QPushButton("開 YouTube")
                 yt_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(task.youtube_url)))

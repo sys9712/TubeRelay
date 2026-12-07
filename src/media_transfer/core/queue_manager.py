@@ -226,6 +226,7 @@ class TaskQueueManager:
                     browser_executable_path=settings.browser_executable_path,
                     browser_headless=settings.browser_headless,
                     progress_callback=_up_cb,
+                    log_callback=self._log,
                     cancel_event=cancel_event,
                 )
                 task.youtube_video_id = up_result.video_id
@@ -236,6 +237,8 @@ class TaskQueueManager:
                     Path(temp_wrapped_file).unlink(missing_ok=True)
                 if not settings.keep_local_after_upload and not task.source_local_file:
                     Path(task.output_path).unlink(missing_ok=True)
+            else:
+                self._log("未勾選「下載完成後自動上傳至指定 YouTube 帳號」，已完成本機儲存（可點右側「上傳 YouTube」補傳）。")
 
             task.status = TaskStatus.COMPLETED
             task.progress = 100.0

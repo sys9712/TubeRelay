@@ -290,12 +290,17 @@ def upload_video_via_browser(
     configured_browser: str = "",
     headless: bool = False,
     progress_callback: Optional[Callable[[float, str], None]] = None,
+    log_callback: Optional[Callable[[str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> tuple[str, str, str]:
     """Upload a video directly through YouTube Studio web UI using the saved browser profile.
 
     Returns (video_id, video_url, title).
     """
+    def _log(msg: str) -> None:
+        if log_callback:
+            log_callback(f"[YouTube 瀏覽器] {msg}")
+
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -314,6 +319,7 @@ def upload_video_via_browser(
         if cancel_event and cancel_event.is_set():
             raise BrowserUploadCancelled("已取消 YouTube 瀏覽器上傳")
 
+    _log(f"啟動本機瀏覽器 Profile（headless={headless}）...")
     with sync_playwright() as p:
         context = _launch_persistent_browser(
             p,
@@ -328,30 +334,37 @@ def upload_video_via_browser(
                 if channel_id
                 else "https://studio.youtube.com"
             )
+            _log(f"開啟 YouTube Studio：{upload_url}")
             if progress_callback:
                 progress_callback(2.0, "開啟 YouTube Studio")
             page.goto(upload_url, wait_until="domcontentloaded", timeout=60_000)
             _check_cancel()
 
-            time.sleep(3.0)
-            if "accounts.google.com" in (page.url or ""):
-                raise BrowserUploadError(
-                    "此帳號的瀏覽器登入階段已失效，請至「YouTube 帳號管理」點選「重新授權選取帳號」重新登入。"
-                )
-
-            # Ensure file input is present; if not, click Create -> Upload videos
+            # Wait up to 15s for YouTube Studio SPA to load either file input or #create-icon
+            deadline = time.monotonic() + 15.0
             file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
-            if file_input.count() == 0:
+            while time.monotonic() < deadline:
+                _check_cancel()
+                if "accounts.google.com" in (page.url or ""):
+                    raise BrowserUploadError(
+                        "此帳號的瀏覽器登入階段已失效，請至「YouTube 帳號管理」點選「重新登入選取帳號」。"
+                    )
+                if file_input.count() > 0:
+                    break
                 create_btn = page.locator("#create-icon, ytcp-button#create-icon").first
-                if create_btn.count() > 0:
+                if create_btn.count() > 0 and create_btn.is_visible():
+                    _log("點擊「建立」→「上傳影片」...")
                     create_btn.click(timeout=10_000)
                     time.sleep(0.8)
                     upload_item = page.locator("#text-item-0, tp-yt-paper-item").first
                     upload_item.click(timeout=10_000)
                     time.sleep(1.2)
-                file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
+                    break
+                time.sleep(0.8)
 
+            file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
             file_input.wait_for(state="attached", timeout=30_000)
+            _log(f"送出影片檔案：{src.name}")
             file_input.set_input_files(str(src))
             if progress_callback:
                 progress_callback(10.0, "已送出影片檔，等待詳情表單")
@@ -360,6 +373,7 @@ def upload_video_via_browser(
             title_box = page.locator('#title-textarea #textbox[contenteditable="true"]').first
             title_box.wait_for(state="visible", timeout=60_000)
             _check_cancel()
+            _log("填寫標題、說明與隱私權設定...")
 
             # Fill title
             title_box.click()

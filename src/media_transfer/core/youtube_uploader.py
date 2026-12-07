@@ -50,6 +50,7 @@ def upload_video_to_youtube(
     browser_executable_path: str = "",
     browser_headless: bool = False,
     progress_callback: Optional[Callable[[float, str], None]] = None,
+    log_callback: Optional[Callable[[str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> YouTubeUploadResult:
     """Upload a local video file to the specified YouTube account (API or Browser mode)."""
@@ -79,6 +80,7 @@ def upload_video_to_youtube(
                 configured_browser=browser_executable_path,
                 headless=browser_headless,
                 progress_callback=progress_callback,
+                log_callback=log_callback,
                 cancel_event=cancel_event,
             )
             return YouTubeUploadResult(video_id=video_id, url=video_url, title=title)
