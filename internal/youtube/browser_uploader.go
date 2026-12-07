@@ -561,7 +561,8 @@ func uploadViaBrowserCDP(
 	// Monitor upload progress until finished uploading
 	var videoID, videoURL string
 	upDeadline := time.Now().Add(60 * time.Minute)
-	lastLogPct := -1
+	lastLabel := ""
+	readyTicks := 0
 	for time.Now().Before(upDeadline) {
 		if ctx.Err() != nil {
 			return "", "", "", ctx.Err()
@@ -571,7 +572,7 @@ func uploadViaBrowserCDP(
 		_ = chromedp.Run(tabCtx,
 			chromedp.Evaluate(fmt.Sprintf(`(() => {
 				%s
-				const a = deepQuery(document, 'a.style-scope.ytcp-video-info, a[href*="youtu.be/"]');
+				const a = deepQuery(document, 'a.style-scope.ytcp-video-info, a[href*="youtu.be/"], a[href*="youtube.com/shorts/"]');
 				return (a && a.getAttribute('href')) || '';
 			})()`, deepQueryJS), &href),
 			chromedp.Evaluate(fmt.Sprintf(`(() => {
@@ -591,30 +592,39 @@ func uploadViaBrowserCDP(
 				videoURL = "https://www.youtube.com/watch?v=" + videoID
 			}
 		}
+		if label != "" && label != lastLabel {
+			lastLabel = label
+			logf("狀態：" + label)
+		}
 		if m := rePercent.FindStringSubmatch(label); m != nil {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				if onProgress != nil {
-					p := v
-					if p > 98 {
-						p = 98
-					}
-					onProgress(p, fmt.Sprintf("瀏覽器上傳中 %.0f%%", p))
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && onProgress != nil {
+				p := v
+				if p > 98 {
+					p = 98
 				}
-				if int(v)/20 > lastLogPct {
-					lastLogPct = int(v) / 20
-					logf(fmt.Sprintf("上傳進度：%s", label))
-				}
+				onProgress(p, fmt.Sprintf("瀏覽器上傳中 %.0f%%", p))
 			}
 		}
 		low := strings.ToLower(label)
 		isUploading := strings.Contains(low, "uploading") || strings.Contains(low, "正在上傳") || strings.Contains(low, "上傳中")
-		doneSignal := strings.Contains(low, "checks complete") || strings.Contains(low, "processing") ||
-			strings.Contains(low, "upload complete") || strings.Contains(low, "上傳完成") ||
-			strings.Contains(low, "正在處理") || strings.Contains(low, "檢查完成") ||
-			strings.Contains(low, "處理完畢") || strings.Contains(low, "已處理") ||
-			strings.Contains(low, "sd") || strings.Contains(low, "hd")
-		if (doneSignal && !isUploading) || (doneEnabled && label == "" && videoID != "") {
+		doneSignal := strings.Contains(low, "checks complete") || strings.Contains(low, "no issues") ||
+			strings.Contains(low, "processing") || strings.Contains(low, "upload complete") ||
+			strings.Contains(low, "完畢") || strings.Contains(low, "完成") ||
+			strings.Contains(low, "未發現") || strings.Contains(low, "沒有發現") ||
+			strings.Contains(low, "已上傳") || strings.Contains(low, "已處理") ||
+			strings.Contains(low, "正在處理") || strings.Contains(low, "處理中") ||
+			strings.Contains(low, "sd") || strings.Contains(low, "hd") || strings.Contains(low, "4k")
+
+		if doneSignal && !isUploading {
 			break
+		}
+		if doneEnabled && !isUploading {
+			readyTicks++
+			if readyTicks >= 2 {
+				break
+			}
+		} else {
+			readyTicks = 0
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -643,6 +653,19 @@ func uploadViaBrowserCDP(
 		return "", "", "", fmt.Errorf("點擊發布/儲存按鈕失敗（#done-button 無法點擊）")
 	}
 	time.Sleep(3 * time.Second)
+
+	if videoURL == "" {
+		var href string
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const a = deepQuery(document, 'a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts/"]');
+			return (a && a.getAttribute('href')) || '';
+		})()`, deepQueryJS), &href))
+		if m := reVideoID.FindStringSubmatch(href); m != nil {
+			videoID = m[1]
+			videoURL = "https://www.youtube.com/watch?v=" + videoID
+		}
+	}
 
 	if onProgress != nil {
 		onProgress(100, "上傳完成")
