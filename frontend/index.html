@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TubeRelay｜影流轉</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <span class="brand-title">TubeRelay｜影流轉</span>
+        <span class="brand-badge">Go + Wails 輕量單機版</span>
+      </div>
+      <nav class="tabs" id="nav-tabs">
+        <button class="tab-btn active" data-tab="download">下載與轉存佇列</button>
+        <button class="tab-btn" data-tab="local">本機轉檔 / 上傳</button>
+        <button class="tab-btn" data-tab="accounts">YouTube 帳號管理</button>
+        <button class="tab-btn" data-tab="settings">設定</button>
+      </nav>
+    </header>
+
+    <main class="content">
+      <!-- TAB 1: Download & Queue -->
+      <section class="tab-panel active" id="tab-download">
+        <div class="card">
+          <div class="card-header">
+            <span>批次影音連結（支援 YouTube / Bilibili / X / IG，換行、空白、逗號或連貼皆可）</span>
+            <span class="url-counter" id="url-count">已偵測有效網址：0 個</span>
+          </div>
+          <textarea id="url-input" class="url-textarea" rows="4" placeholder="在此貼上一個或多個影音網址，例如：&#10;https://www.youtube.com/watch?v=...&#10;https://www.bilibili.com/video/BV..."></textarea>
+
+          <div class="row wrap gap-8 mt-8">
+            <label class="inline-label">格式</label>
+            <select id="dl-format">
+              <option value="mp4_best">MP4 (最佳畫質)</option>
+              <option value="mp4_1080p">MP4 (1080p)</option>
+              <option value="mp4_720p">MP4 (720p)</option>
+              <option value="mkv_best">MKV (原始封裝)</option>
+              <option value="mp3_320">MP3 (純音訊 320kbps)</option>
+              <option value="m4a_256">M4A (純音訊 AAC 256kbps)</option>
+            </select>
+
+            <label class="inline-label">輸出</label>
+            <input type="text" id="dl-output-dir" class="flex-1" placeholder="輸出資料夾" />
+            <button class="btn" id="btn-pick-out">選擇...</button>
+            <button class="btn" id="btn-paste">貼上附加</button>
+            <button class="btn" id="btn-import-txt">匯入 .txt</button>
+            <button class="btn" id="btn-clear-urls">清空</button>
+          </div>
+
+          <div class="row wrap gap-8 mt-8">
+            <label class="auto-upload-pill" id="auto-upload-pill">
+              <input type="checkbox" id="dl-auto-upload" />
+              <span id="auto-upload-text">自動上傳至 YouTube：未開啟</span>
+            </label>
+
+            <label class="inline-label">帳號</label>
+            <select id="dl-account" class="min-w-180"></select>
+
+            <label class="inline-label">隱私權</label>
+            <select id="dl-privacy">
+              <option value="private">私人 (Private)</option>
+              <option value="unlisted">不公開 (Unlisted)</option>
+              <option value="public">公開 (Public)</option>
+            </select>
+
+            <div class="spacer"></div>
+            <button class="btn primary" id="btn-enqueue">加入佇列並開始</button>
+          </div>
+
+          <div class="row gap-8 mt-8">
+            <label class="inline-label">YouTube 標籤 (Tags)</label>
+            <input type="text" id="dl-tags" class="flex-1" placeholder="以逗號分隔多個標籤，例如：動物, 療癒, 備份（支援全形/半形逗號，留空沿用設定預設值）" />
+          </div>
+        </div>
+
+        <div class="card flex-1 flex-col min-h-0">
+          <div class="card-header">
+            <span>任務佇列與即時進度</span>
+            <div class="row gap-8">
+              <span class="muted" id="queue-summary">目前佇列：0 項</span>
+              <button class="btn sm" id="btn-clear-done">清除已完成 / 失敗</button>
+              <button class="btn sm" id="btn-open-out">開啟資料夾</button>
+            </div>
+          </div>
+          <div class="table-wrap flex-1">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>標題 / 來源</th>
+                  <th style="width:68px">格式</th>
+                  <th style="width:110px">狀態</th>
+                  <th style="width:165px">即時進度</th>
+                  <th style="width:130px">速度 / 剩餘</th>
+                  <th style="width:210px">操作</th>
+                </tr>
+              </thead>
+              <tbody id="queue-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card log-card">
+          <div class="card-header">
+            <span>即時執行日誌（yt-dlp / FFmpeg / YouTube 上傳狀態）</span>
+            <button class="btn sm" id="btn-clear-log">清除日誌</button>
+          </div>
+          <pre id="log-output" class="log-box">就緒。貼上網址後按「加入佇列並開始」。</pre>
+        </div>
+      </section>
+
+      <!-- TAB 2: Local Convert / Upload -->
+      <section class="tab-panel" id="tab-local">
+        <div class="card">
+          <div class="card-header"><span>本機檔案轉檔與直接上傳 YouTube</span></div>
+          <div class="form-grid">
+            <label>來源檔案</label>
+            <div class="row gap-8">
+              <input type="text" id="local-file" class="flex-1" placeholder="選擇本機影音檔 (.mp4 / .mkv / .mp3 / .m4a...)" />
+              <button class="btn" id="btn-pick-local-file">選擇檔案...</button>
+            </div>
+
+            <label>目標格式</label>
+            <select id="local-format">
+              <option value="mp4_best">MP4 (最佳畫質)</option>
+              <option value="mp4_1080p">MP4 (1080p)</option>
+              <option value="mp4_720p">MP4 (720p)</option>
+              <option value="mkv_best">MKV (原始封裝)</option>
+              <option value="mp3_320">MP3 (純音訊 320kbps)</option>
+              <option value="m4a_256">M4A (純音訊 AAC 256kbps)</option>
+            </select>
+
+            <label>輸出資料夾</label>
+            <div class="row gap-8">
+              <input type="text" id="local-out-dir" class="flex-1" />
+              <button class="btn" id="btn-pick-local-out">選擇資料夾...</button>
+            </div>
+
+            <label>上傳選項</label>
+            <label class="inline-check">
+              <input type="checkbox" id="local-upload-check" checked />
+              <span>處理後上傳至指定 YouTube 帳號（純音訊將自動封裝為 MP4 上傳）</span>
+            </label>
+
+            <label>目標帳號</label>
+            <select id="local-account"></select>
+
+            <label>影片標題</label>
+            <input type="text" id="local-title" placeholder="留空自動使用檔名" />
+
+            <label>影片說明</label>
+            <textarea id="local-desc" rows="3" placeholder="輸入影片說明（選填）"></textarea>
+
+            <label>標籤 (Tags)</label>
+            <input type="text" id="local-tags" placeholder="以逗號分隔，例如：音樂, 備份" />
+
+            <label>隱私權與分級</label>
+            <div class="row gap-12">
+              <select id="local-privacy">
+                <option value="private">私人 (Private)</option>
+                <option value="unlisted">不公開 (Unlisted)</option>
+                <option value="public">公開 (Public)</option>
+              </select>
+              <label class="inline-check">
+                <input type="checkbox" id="local-kids" />
+                <span>為兒童打造 (Made for Kids)</span>
+              </label>
+            </div>
+          </div>
+          <div class="row mt-12">
+            <div class="spacer"></div>
+            <button class="btn primary" id="btn-submit-local">加入任務佇列執行</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: YouTube Accounts -->
+      <section class="tab-panel" id="tab-accounts">
+        <div class="card flex-1 flex-col min-h-0">
+          <div class="card-header"><span>YouTube 帳號管理（支援多帳號切換）</span></div>
+          <p class="hint">
+            • <strong>官方 API 模式（推薦純背景）</strong>：免費、免信用卡，授權一次後 100% 純網路背景上傳，絕不跳 Google 網頁驗證。<br/>
+            • <strong>瀏覽器模式（免 Google Cloud）</strong>：直接開啟本機 Chrome / Edge 登入 YouTube Studio，無每日 6 支影片配額限制。
+          </p>
+          <div class="row wrap gap-8 mb-10">
+            <button class="btn primary" id="btn-login-api">＋ 官方 API 授權登入（純背景）</button>
+            <button class="btn" id="btn-login-browser">＋ 瀏覽器登入（免 Google Cloud）</button>
+            <button class="btn" id="btn-relogin-acc">重新登入選取帳號</button>
+            <button class="btn" id="btn-default-acc">設為預設</button>
+            <button class="btn" id="btn-rename-acc">修改標籤</button>
+            <button class="btn danger" id="btn-remove-acc">移除</button>
+          </div>
+          <div class="table-wrap flex-1">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:120px">驗證模式</th>
+                  <th style="width:140px">備註標籤</th>
+                  <th>YouTube 頻道名稱</th>
+                  <th style="width:210px">Channel ID</th>
+                  <th style="width:80px">預設</th>
+                  <th style="width:90px">狀態</th>
+                </tr>
+              </thead>
+              <tbody id="accounts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span>官方 API 憑證檔（client_secrets.json）</span></div>
+          <div class="row gap-8">
+            <input type="text" id="acc-secrets-path" class="flex-1" placeholder="從 Google Cloud Console 下載的 Desktop OAuth client_secrets.json..." />
+            <button class="btn" id="btn-pick-secrets">匯入 client_secrets.json</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Settings -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="card">
+          <div class="card-header"><span>下載引擎與系統工具</span></div>
+          <div class="form-grid">
+            <label>預設輸出資料夾</label>
+            <div class="row gap-8">
+              <input type="text" id="set-output-dir" class="flex-1" />
+              <button class="btn" id="btn-set-out">選擇資料夾...</button>
+            </div>
+
+            <label>同時執行任務數<br/><span class="muted sm-txt">（重啟生效）</span></label>
+            <div class="row gap-12">
+              <input type="range" id="set-concurrency" min="1" max="6" step="1" value="2" class="flex-1 slider" />
+              <span id="set-concurrency-val" class="slider-val">2 個任務</span>
+            </div>
+
+            <label>yt-dlp 下載引擎</label>
+            <div class="row gap-8">
+              <input type="text" id="set-ytdlp" class="flex-1" placeholder="留空自動偵測或使用內建下載版" />
+              <button class="btn" id="btn-update-ytdlp">一鍵下載 / 更新 yt-dlp</button>
+            </div>
+
+            <label>FFmpeg 路徑</label>
+            <div class="row gap-8">
+              <input type="text" id="set-ffmpeg" class="flex-1" placeholder="留空自動偵測系統 PATH" />
+              <button class="btn" id="btn-pick-ffmpeg">指定...</button>
+            </div>
+
+            <label>瀏覽器 Cookies</label>
+            <select id="set-cookies-browser">
+              <option value="">不使用瀏覽器 Cookies</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+              <option value="safari">Safari (macOS)</option>
+              <option value="brave">Brave</option>
+            </select>
+
+            <label>cookies.txt 檔案</label>
+            <div class="row gap-8">
+              <input type="text" id="set-cookies-file" class="flex-1" placeholder="選填：Netscape 格式 cookies.txt（優先於瀏覽器）" />
+              <button class="btn" id="btn-pick-cookies">選擇...</button>
+            </div>
+
+            <label>瀏覽器執行檔路徑</label>
+            <div class="row gap-8">
+              <input type="text" id="set-browser-exe" class="flex-1" placeholder="留空自動偵測系統 Chrome / Edge / Chromium" />
+              <button class="btn" id="btn-pick-browser">指定...</button>
+            </div>
+
+            <label>引擎偵測狀態</label>
+            <div id="bin-status-box" class="status-pills"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span>YouTube 上傳預設值</span></div>
+          <div class="form-grid">
+            <label>預設隱私權</label>
+            <select id="set-privacy">
+              <option value="private">私人 (Private)</option>
+              <option value="unlisted">不公開 (Unlisted)</option>
+              <option value="public">公開 (Public)</option>
+            </select>
+
+            <label>預設影片分類</label>
+            <select id="set-category">
+              <option value="22">人物與網誌 (22)</option>
+              <option value="24">娛樂 (24)</option>
+              <option value="10">音樂 (10)</option>
+              <option value="20">遊戲 (20)</option>
+              <option value="27">教育 (27)</option>
+              <option value="28">科學與技術 (28)</option>
+              <option value="1">電影與動畫 (1)</option>
+              <option value="26">教學與風格 (26)</option>
+            </select>
+
+            <label>預設標籤 (Tags)</label>
+            <input type="text" id="set-tags" placeholder="以逗號分隔，例如：備份, 影流轉" />
+
+            <label>預設影片說明</label>
+            <textarea id="set-desc" rows="2"></textarea>
+
+            <label>其他選項</label>
+            <div class="col gap-6">
+              <label class="inline-check"><input type="checkbox" id="set-keep-local" /><span>上傳 YouTube 成功後保留本機下載檔案</span></label>
+              <label class="inline-check"><input type="checkbox" id="set-kids" /><span>預設標記為「為兒童打造」</span></label>
+              <label class="inline-check"><input type="checkbox" id="set-headless" /><span>瀏覽器模式上傳時隱藏視窗（無頭模式）</span></label>
+            </div>
+          </div>
+          <div class="row mt-12">
+            <div class="spacer"></div>
+            <button class="btn primary" id="btn-save-settings">儲存設定</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar" id="statusbar">
+      純單機模式（免架設伺服器） | 載入中...
+    </footer>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

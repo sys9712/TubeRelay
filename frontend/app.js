@@ -1,0 +1,549 @@
+const App = () => window.go.main.App;
+const Runtime = () => window.runtime;
+
+const STATUS_LABELS = {
+  queued: "等待中",
+  downloading: "下載中",
+  converting: "轉檔中",
+  uploading: "上傳 YouTube 中",
+  completed: "已完成",
+  failed: "失敗",
+  cancelled: "已取消",
+};
+
+const state = {
+  tasks: new Map(),
+  taskOrder: [],
+  accounts: [],
+  selectedAccountId: "",
+  settings: null,
+  userToggledAutoUpload: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg, duration = 3000) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), duration);
+}
+
+function appendLog(line) {
+  const box = $("log-output");
+  const lines = box.textContent ? box.textContent.split("\n") : [];
+  lines.push(line);
+  if (lines.length > 350) lines.splice(0, lines.length - 350);
+  box.textContent = lines.join("\n");
+  box.scrollTop = box.scrollHeight;
+}
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// --- Tabs ---
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
+  });
+});
+
+function switchTab(name) {
+  const btn = document.querySelector(`.tab-btn[data-tab="${name}"]`);
+  if (btn) btn.click();
+}
+
+// --- Auto Upload Pill ---
+function syncAutoUploadUI() {
+  const checked = $("dl-auto-upload").checked;
+  $("auto-upload-pill").classList.toggle("checked", checked);
+  $("auto-upload-text").textContent = checked
+    ? "✓ 自動上傳至 YouTube：已開啟"
+    : "自動上傳至 YouTube：未開啟（點此啟用）";
+  $("dl-account").disabled = !checked;
+  $("dl-privacy").disabled = !checked;
+  $("dl-tags").disabled = !checked;
+}
+
+$("dl-auto-upload").addEventListener("change", () => {
+  state.userToggledAutoUpload = true;
+  syncAutoUploadUI();
+});
+
+// --- URL counter ---
+async function updateUrlCount() {
+  const urls = await App().ExtractURLs($("url-input").value);
+  $("url-count").textContent = `已偵測有效網址：${(urls || []).length} 個`;
+}
+$("url-input").addEventListener("input", updateUrlCount);
+
+// --- Accounts rendering ---
+function renderAccounts(accounts) {
+  state.accounts = accounts || [];
+  const dlSel = $("dl-account");
+  const localSel = $("local-account");
+  const prevDl = dlSel.value;
+  const prevLocal = localSel.value;
+
+  [dlSel, localSel].forEach((sel) => (sel.innerHTML = ""));
+
+  if (state.accounts.length === 0) {
+    [dlSel, localSel].forEach((sel) => {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "（尚未登入任何 YouTube 帳號）";
+      sel.appendChild(opt);
+    });
+    $("dl-auto-upload").checked = false;
+    syncAutoUploadUI();
+  } else {
+    let defaultId = state.accounts[0].account_id;
+    state.accounts.forEach((acc) => {
+      if (acc.is_default) defaultId = acc.account_id;
+      const modeTag = acc.auth_mode === "browser" ? "[瀏覽器]" : "[API]";
+      const base = acc.custom_label && acc.custom_label !== acc.channel_title
+        ? `${acc.custom_label} (${acc.channel_title})`
+        : (acc.channel_title || acc.account_id);
+      const label = `${acc.is_default ? "★ " : ""}${modeTag} ${base}`;
+      [dlSel, localSel].forEach((sel) => {
+        const opt = document.createElement("option");
+        opt.value = acc.account_id;
+        opt.textContent = label;
+        sel.appendChild(opt);
+      });
+    });
+    dlSel.value = state.accounts.some((a) => a.account_id === prevDl) ? prevDl : defaultId;
+    localSel.value = state.accounts.some((a) => a.account_id === prevLocal) ? prevLocal : defaultId;
+
+    if (!state.userToggledAutoUpload && (!state.settings || state.settings.auto_upload_default)) {
+      $("dl-auto-upload").checked = true;
+      syncAutoUploadUI();
+    }
+  }
+
+  // Accounts table
+  const tbody = $("accounts-tbody");
+  tbody.innerHTML = "";
+  state.accounts.forEach((acc) => {
+    const tr = document.createElement("tr");
+    if (acc.account_id === state.selectedAccountId) tr.classList.add("selected");
+    tr.addEventListener("click", () => {
+      state.selectedAccountId = acc.account_id;
+      renderAccounts(state.accounts);
+    });
+    tr.innerHTML = `
+      <td>${acc.auth_mode === "browser" ? "瀏覽器 (免 API)" : "官方 API"}</td>
+      <td>${escapeHtml(acc.custom_label || "—")}</td>
+      <td>${escapeHtml(acc.channel_title)}</td>
+      <td>${escapeHtml(acc.channel_id || "—")}</td>
+      <td>${acc.is_default ? "★ 預設" : ""}</td>
+      <td>${acc.ready ? '<span style="color:#4ade80">已就緒</span>' : '<span style="color:#f87171">需重登</span>'}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  refreshStatusBar();
+}
+
+// --- Queue table rendering ---
+function upsertTask(task) {
+  if (!state.tasks.has(task.task_id)) {
+    state.taskOrder.push(task.task_id);
+  }
+  state.tasks.set(task.task_id, task);
+  renderQueue();
+}
+
+function renderQueue() {
+  const tbody = $("queue-tbody");
+  tbody.innerHTML = "";
+
+  let active = 0;
+  let done = 0;
+
+  state.taskOrder.forEach((id) => {
+    const t = state.tasks.get(id);
+    if (!t) return;
+    if (["queued", "downloading", "converting", "uploading"].includes(t.status)) active++;
+    if (t.status === "completed") done++;
+
+    const pct = Math.max(0, Math.min(100, Math.round(t.progress || 0)));
+    const fillClass = t.status === "completed" ? "done" : t.status === "failed" ? "err" : "";
+    const speedEta = [t.speed_text, t.eta_text].filter(Boolean).join(" / ") || "—";
+    const fmt = (t.output_format || "mp4").split("_")[0].toUpperCase();
+
+    let subLine = "";
+    if (t.status === "failed" && t.error_message) {
+      subLine = `<div class="cell-sub err" title="${escapeHtml(t.error_message)}">錯誤：${escapeHtml(t.error_message)}</div>`;
+    } else if (t.youtube_url) {
+      subLine = `<div class="cell-sub ok">YouTube：${escapeHtml(t.youtube_url)}</div>`;
+    }
+
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>
+        <div class="cell-title" title="${escapeHtml(t.title || t.url)}">${escapeHtml(t.title || t.url)}</div>
+        ${subLine}
+      </td>
+      <td>${escapeHtml(fmt)}</td>
+      <td>${escapeHtml(STATUS_LABELS[t.status] || t.status)}</td>
+      <td>
+        <div class="pbar">
+          <div class="pbar-fill ${fillClass}" style="width:${pct}%"></div>
+          <div class="pbar-text">${pct}%</div>
+        </div>
+      </td>
+      <td>${escapeHtml(speedEta)}</td>
+      <td class="actions-cell"></td>
+    `;
+
+    const actions = tr.querySelector(".actions-cell");
+    const rowDiv = document.createElement("div");
+    rowDiv.className = "row gap-6";
+
+    if (["queued", "downloading", "converting", "uploading"].includes(t.status)) {
+      const btn = document.createElement("button");
+      btn.className = "btn sm danger";
+      btn.textContent = "取消";
+      btn.onclick = () => App().CancelTask(t.task_id);
+      rowDiv.appendChild(btn);
+    } else {
+      if (t.status === "failed" || t.status === "cancelled") {
+        const retryBtn = document.createElement("button");
+        retryBtn.className = "btn sm";
+        retryBtn.textContent = "重試";
+        retryBtn.onclick = () => App().RetryTask(t.task_id);
+        rowDiv.appendChild(retryBtn);
+      }
+      if (t.output_path) {
+        const openBtn = document.createElement("button");
+        openBtn.className = "btn sm";
+        openBtn.textContent = "資料夾";
+        openBtn.onclick = () => App().OpenPath(t.output_path);
+        rowDiv.appendChild(openBtn);
+        if (!t.youtube_url && t.status === "completed") {
+          const upBtn = document.createElement("button");
+          upBtn.className = "btn sm primary";
+          upBtn.textContent = "上傳 YouTube";
+          upBtn.onclick = async () => {
+            try {
+              await App().UploadCompletedTask(
+                t.task_id,
+                $("dl-account").value,
+                $("dl-privacy").value,
+                $("dl-tags").value
+              );
+            } catch (e) {
+              showToast(String(e), 4500);
+            }
+          };
+          rowDiv.appendChild(upBtn);
+        }
+      }
+      if (t.youtube_url) {
+        const ytBtn = document.createElement("button");
+        ytBtn.className = "btn sm primary";
+        ytBtn.textContent = "開 YouTube";
+        ytBtn.onclick = () => App().OpenExternalURL(t.youtube_url);
+        rowDiv.appendChild(ytBtn);
+      }
+    }
+
+    actions.appendChild(rowDiv);
+    tbody.appendChild(tr);
+  });
+
+  $("queue-summary").textContent = `目前佇列：${state.taskOrder.length} 項（進行中 ${active} / 已完成 ${done}）`;
+}
+
+// --- Settings & Binaries ---
+async function refreshBinaryStatus() {
+  const st = await App().GetBinaryStatus();
+  const box = $("bin-status-box");
+  box.innerHTML = `
+    <span class="pill ${st.yt_dlp_found ? "ok" : "warn"}">yt-dlp：${st.yt_dlp_found ? "就緒" : "未安裝（下載時自動取得）"}</span>
+    <span class="pill ${st.ffmpeg_found ? "ok" : "warn"}">FFmpeg：${st.ffmpeg_found ? "就緒" : "未偵測"}</span>
+    <span class="pill ${st.browser_found ? "ok" : "warn"}">Chrome/Edge：${st.browser_found ? "就緒" : "未偵測"}</span>
+  `;
+  return st;
+}
+
+async function refreshStatusBar() {
+  const st = await refreshBinaryStatus();
+  $("statusbar").textContent =
+    `Go + Wails 純單機模式（免架設伺服器）  |  yt-dlp: ${st.yt_dlp_found ? "就緒" : "待下載"}  |  FFmpeg: ${st.ffmpeg_found ? "就緒" : "未偵測"}  |  已綁定 YouTube 帳號：${state.accounts.length} 個`;
+}
+
+async function loadSettings() {
+  const s = await App().GetSettings();
+  state.settings = s;
+  $("dl-output-dir").value = s.output_dir;
+  $("dl-tags").value = s.default_tags || "";
+  $("dl-privacy").value = s.default_privacy || "private";
+  $("local-out-dir").value = s.output_dir;
+  $("local-privacy").value = s.default_privacy || "private";
+  $("acc-secrets-path").value = s.client_secrets_path || "";
+
+  $("set-output-dir").value = s.output_dir;
+  $("set-concurrency").value = s.max_concurrent_tasks || 2;
+  $("set-concurrency-val").textContent = `${s.max_concurrent_tasks || 2} 個任務`;
+  $("set-ytdlp").value = s.yt_dlp_path || "";
+  $("set-ffmpeg").value = s.ffmpeg_path || "";
+  $("set-cookies-browser").value = s.cookies_browser || "";
+  $("set-cookies-file").value = s.cookies_file || "";
+  $("set-browser-exe").value = s.browser_executable_path || "";
+  $("set-privacy").value = s.default_privacy || "private";
+  $("set-category").value = s.default_category_id || "22";
+  $("set-tags").value = s.default_tags || "";
+  $("set-desc").value = s.default_description || "";
+  $("set-keep-local").checked = !!s.keep_local_after_upload;
+  $("set-kids").checked = !!s.default_made_for_kids;
+  $("set-headless").checked = !!s.browser_headless;
+}
+
+// --- Button Handlers ---
+$("btn-pick-out").onclick = async () => {
+  const dir = await App().SelectFolder("選擇輸出資料夾");
+  if (dir) $("dl-output-dir").value = dir;
+};
+
+$("btn-paste").onclick = async () => {
+  try {
+    const txt = (await navigator.clipboard.readText()).trim();
+    if (txt) {
+      const cur = $("url-input").value.trim();
+      $("url-input").value = cur ? `${cur}\n${txt}` : txt;
+      updateUrlCount();
+    }
+  } catch {
+    showToast("無法讀取剪貼簿，請直接按 Ctrl+V 貼上");
+  }
+};
+
+$("btn-import-txt").onclick = async () => {
+  const content = await App().SelectTextFileContent();
+  if (content && content.trim()) {
+    const cur = $("url-input").value.trim();
+    $("url-input").value = cur ? `${cur}\n${content.trim()}` : content.trim();
+    updateUrlCount();
+  }
+};
+
+$("btn-clear-urls").onclick = () => {
+  $("url-input").value = "";
+  updateUrlCount();
+};
+
+$("btn-enqueue").onclick = async () => {
+  try {
+    const count = await App().EnqueueBatch({
+      raw_text: $("url-input").value,
+      output_dir: $("dl-output-dir").value,
+      output_format: $("dl-format").value,
+      auto_upload: $("dl-auto-upload").checked,
+      account_id: $("dl-account").value,
+      privacy_status: $("dl-privacy").value,
+      tags_raw: $("dl-tags").value,
+    });
+    $("url-input").value = "";
+    updateUrlCount();
+    showToast(`已加入 ${count} 個任務至佇列`);
+  } catch (e) {
+    showToast(String(e), 4500);
+  }
+};
+
+$("btn-clear-done").onclick = async () => {
+  const remaining = await App().ClearFinishedTasks();
+  state.tasks.clear();
+  state.taskOrder = [];
+  (remaining || []).forEach((t) => {
+    state.tasks.set(t.task_id, t);
+    state.taskOrder.push(t.task_id);
+  });
+  renderQueue();
+};
+
+$("btn-open-out").onclick = () => App().OpenPath($("dl-output-dir").value);
+$("btn-clear-log").onclick = () => ($("log-output").textContent = "");
+
+// Local tab
+$("btn-pick-local-file").onclick = async () => {
+  const f = await App().SelectMediaFile();
+  if (f) {
+    $("local-file").value = f;
+    if (!$("local-title").value.trim()) {
+      const base = f.split(/[\\/]/).pop() || "";
+      $("local-title").value = base.replace(/\.[^.]+$/, "");
+    }
+  }
+};
+$("btn-pick-local-out").onclick = async () => {
+  const d = await App().SelectFolder("選擇轉檔輸出資料夾");
+  if (d) $("local-out-dir").value = d;
+};
+$("btn-submit-local").onclick = async () => {
+  try {
+    await App().EnqueueLocalTask({
+      source_file: $("local-file").value,
+      output_dir: $("local-out-dir").value,
+      output_format: $("local-format").value,
+      enable_upload: $("local-upload-check").checked,
+      account_id: $("local-account").value,
+      title: $("local-title").value,
+      description: $("local-desc").value,
+      tags_raw: $("local-tags").value,
+      privacy_status: $("local-privacy").value,
+      made_for_kids: $("local-kids").checked,
+    });
+    switchTab("download");
+    showToast("已加入本機處理任務");
+  } catch (e) {
+    showToast(String(e), 4500);
+  }
+};
+
+// Accounts tab
+$("btn-pick-secrets").onclick = async () => {
+  const p = await App().SelectJSONFile("選擇 Google OAuth client_secrets.json");
+  if (p) {
+    $("acc-secrets-path").value = p;
+    state.settings.client_secrets_path = p;
+    await App().SaveSettings(state.settings);
+    showToast("已匯入 client_secrets.json");
+  }
+};
+
+async function runLogin(mode, existingId = "") {
+  const label = existingId ? "" : (prompt("輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳）：", "") || "");
+  const btn = mode === "api" ? $("btn-login-api") : $("btn-login-browser");
+  btn.disabled = true;
+  showToast(mode === "api" ? "請在瀏覽器完成 Google OAuth 授權..." : "請在開啟的瀏覽器登入 YouTube Studio...", 5000);
+  try {
+    const acc = mode === "api"
+      ? await App().LoginAPIAccount(label, existingId)
+      : await App().LoginBrowserAccount(label, existingId);
+    showToast(`登入成功：${acc.channel_title}`);
+    renderAccounts(await App().ListAccounts());
+  } catch (e) {
+    showToast(String(e), 5500);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("btn-login-api").onclick = () => runLogin("api");
+$("btn-login-browser").onclick = () => runLogin("browser");
+$("btn-relogin-acc").onclick = () => {
+  const acc = state.accounts.find((a) => a.account_id === state.selectedAccountId);
+  if (!acc) return showToast("請先點選列表中的一個帳號");
+  runLogin(acc.auth_mode, acc.account_id);
+};
+$("btn-default-acc").onclick = async () => {
+  if (!state.selectedAccountId) return showToast("請先選取帳號");
+  await App().SetDefaultAccount(state.selectedAccountId);
+  renderAccounts(await App().ListAccounts());
+};
+$("btn-rename-acc").onclick = async () => {
+  const acc = state.accounts.find((a) => a.account_id === state.selectedAccountId);
+  if (!acc) return showToast("請先選取帳號");
+  const next = prompt("輸入新的備註標籤：", acc.custom_label || "");
+  if (next !== null) {
+    await App().RenameAccount(acc.account_id, next);
+    renderAccounts(await App().ListAccounts());
+  }
+};
+$("btn-remove-acc").onclick = async () => {
+  if (!state.selectedAccountId) return showToast("請先選取帳號");
+  if (!confirm("確定要移除此帳號與本機授權資料？")) return;
+  await App().RemoveAccount(state.selectedAccountId);
+  state.selectedAccountId = "";
+  renderAccounts(await App().ListAccounts());
+};
+
+// Settings tab
+$("set-concurrency").addEventListener("input", (e) => {
+  $("set-concurrency-val").textContent = `${e.target.value} 個任務`;
+});
+$("btn-set-out").onclick = async () => {
+  const d = await App().SelectFolder("選擇預設輸出資料夾");
+  if (d) $("set-output-dir").value = d;
+};
+$("btn-pick-ffmpeg").onclick = async () => {
+  const f = await App().SelectAnyFile("選擇 ffmpeg 執行檔");
+  if (f) $("set-ffmpeg").value = f;
+};
+$("btn-pick-cookies").onclick = async () => {
+  const f = await App().SelectAnyFile("選擇 cookies.txt");
+  if (f) $("set-cookies-file").value = f;
+};
+$("btn-pick-browser").onclick = async () => {
+  const f = await App().SelectAnyFile("選擇 Chrome / Edge / Chromium 執行檔");
+  if (f) $("set-browser-exe").value = f;
+};
+$("btn-update-ytdlp").onclick = async () => {
+  const btn = $("btn-update-ytdlp");
+  btn.disabled = true;
+  btn.textContent = "下載更新中...";
+  try {
+    const p = await App().UpdateYtDlp();
+    showToast(`yt-dlp 已更新完成！`);
+    appendLog(`yt-dlp 更新完成：${p}`);
+    await refreshStatusBar();
+  } catch (e) {
+    showToast(String(e), 5000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "一鍵下載 / 更新 yt-dlp";
+  }
+};
+
+$("btn-save-settings").onclick = async () => {
+  const next = {
+    ...state.settings,
+    output_dir: $("set-output-dir").value.trim(),
+    max_concurrent_tasks: parseInt($("set-concurrency").value, 10) || 2,
+    yt_dlp_path: $("set-ytdlp").value.trim(),
+    ffmpeg_path: $("set-ffmpeg").value.trim(),
+    cookies_browser: $("set-cookies-browser").value,
+    cookies_file: $("set-cookies-file").value.trim(),
+    browser_executable_path: $("set-browser-exe").value.trim(),
+    default_privacy: $("set-privacy").value,
+    default_category_id: $("set-category").value,
+    default_tags: $("set-tags").value.trim(),
+    default_description: $("set-desc").value.trim(),
+    keep_local_after_upload: $("set-keep-local").checked,
+    default_made_for_kids: $("set-kids").checked,
+    browser_headless: $("set-headless").checked,
+  };
+  await App().SaveSettings(next);
+  state.settings = next;
+  if (!$("dl-output-dir").value.trim()) $("dl-output-dir").value = next.output_dir;
+  if (!$("dl-tags").value.trim() && next.default_tags) $("dl-tags").value = next.default_tags;
+  await refreshStatusBar();
+  showToast("設定已儲存");
+};
+
+// --- Bootstrap ---
+window.addEventListener("DOMContentLoaded", async () => {
+  await loadSettings();
+  renderAccounts(await App().ListAccounts());
+  const existingTasks = await App().ListTasks();
+  (existingTasks || []).forEach(upsertTask);
+  await refreshStatusBar();
+  syncAutoUploadUI();
+
+  if (Runtime()) {
+    Runtime().EventsOn("task:updated", (t) => upsertTask(t));
+    Runtime().EventsOn("log:line", (msg) => appendLog(msg));
+    Runtime().EventsOn("accounts:updated", (accs) => renderAccounts(accs));
+  }
+});
