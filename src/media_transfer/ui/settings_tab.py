@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QSpinBox,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -82,9 +82,22 @@ class SettingsTab(QWidget):
         out_row.addWidget(out_btn)
         gen_form.addRow("預設輸出資料夾：", out_row)
 
-        self.concurrency_spin = QSpinBox()
-        self.concurrency_spin.setRange(1, 6)
-        gen_form.addRow("同時執行任務數（重啟生效）：", self.concurrency_spin)
+        conc_row = QHBoxLayout()
+        self.concurrency_slider = QSlider(Qt.Orientation.Horizontal)
+        self.concurrency_slider.setRange(1, 6)
+        self.concurrency_slider.setSingleStep(1)
+        self.concurrency_slider.setPageStep(1)
+        self.concurrency_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.concurrency_slider.setTickInterval(1)
+        self.concurrency_value_label = QLabel("2 個任務")
+        self.concurrency_value_label.setMinimumWidth(72)
+        self.concurrency_value_label.setStyleSheet("color: #60a5fa; font-weight: 700;")
+        self.concurrency_slider.valueChanged.connect(
+            lambda v: self.concurrency_value_label.setText(f"{v} 個任務")
+        )
+        conc_row.addWidget(self.concurrency_slider, stretch=1)
+        conc_row.addWidget(self.concurrency_value_label)
+        gen_form.addRow("同時執行任務數（重啟生效）：", conc_row)
 
         ff_row = QHBoxLayout()
         self.ffmpeg_edit = QLineEdit()
@@ -169,7 +182,8 @@ class SettingsTab(QWidget):
     def _load_values(self) -> None:
         s = self._settings_provider()
         self.output_dir_edit.setText(s.output_dir)
-        self.concurrency_spin.setValue(s.max_concurrent_tasks)
+        self.concurrency_slider.setValue(s.max_concurrent_tasks)
+        self.concurrency_value_label.setText(f"{s.max_concurrent_tasks} 個任務")
         self.ffmpeg_edit.setText(s.ffmpeg_path)
         self.cookies_file_edit.setText(s.cookies_file)
         self.tags_edit.setText(s.default_tags)
@@ -225,7 +239,7 @@ class SettingsTab(QWidget):
     def _save(self) -> None:
         s = self._settings_provider()
         s.output_dir = self.output_dir_edit.text().strip() or s.output_dir
-        s.max_concurrent_tasks = self.concurrency_spin.value()
+        s.max_concurrent_tasks = self.concurrency_slider.value()
         s.ffmpeg_path = self.ffmpeg_edit.text().strip()
         s.cookies_browser = self.cookies_browser_combo.currentData() or ""
         s.cookies_file = self.cookies_file_edit.text().strip()

@@ -196,6 +196,30 @@ QCheckBox#autoUploadCheck:checked {
     color: #ecfdf5;
 }
 
+QSlider::groove:horizontal {
+    height: 6px;
+    background: #1e293b;
+    border-radius: 3px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #2563eb;
+    border-radius: 3px;
+}
+
+QSlider::handle:horizontal {
+    background: #60a5fa;
+    border: 2px solid #eff6ff;
+    width: 16px;
+    height: 16px;
+    margin: -6px 0;
+    border-radius: 9px;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #93c5fd;
+}
+
 QStatusBar {
     background-color: #0b1220;
     color: #94a3b8;

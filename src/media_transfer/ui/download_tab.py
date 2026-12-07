@@ -114,8 +114,7 @@ class DownloadTab(QWidget):
             "https://www.bilibili.com/video/BV...\n"
             "https://x.com/.../status/..."
         )
-        self.url_input.setMinimumHeight(105)
-        self.url_input.setMaximumHeight(160)
+        self.url_input.setFixedHeight(92)
         self.url_input.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.url_input.textChanged.connect(self._update_url_count)
         input_layout.addWidget(self.url_input)

@@ -373,7 +373,11 @@ def upload_video_via_browser(
                     time.sleep(1.5)
                     continue
 
-                if file_input.count() > 0:
+                select_btn = page.locator(
+                    '#select-files-button, ytcp-button#select-files-button, '
+                    'button:has-text("選取檔案"), button:has-text("選擇檔案"), button:has-text("Select files")'
+                ).first
+                if (select_btn.count() > 0 and select_btn.is_visible()) or file_input.count() > 0:
                     break
 
                 # Dismiss any first-time Studio welcome/intro dialog if shown
@@ -399,7 +403,7 @@ def upload_video_via_browser(
                     _log("點擊「上傳影片」圖示...")
                     direct_upload.click(timeout=10_000)
                     time.sleep(1.2)
-                    if file_input.count() > 0:
+                    if select_btn.count() > 0 or file_input.count() > 0:
                         break
 
                 # Create menu button ("建立" / "Create") -> "上傳影片" / "Upload videos"
@@ -424,23 +428,41 @@ def upload_video_via_browser(
                         break
                 time.sleep(0.8)
 
-            file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
-            try:
-                file_input.wait_for(state="attached", timeout=30_000)
-            except Exception as exc:
-                cur_url = page.url or ""
-                cur_title = ""
+            # Submit file via #select-files-button file chooser first (handles Shadow DOM & lazy inputs),
+            # falling back to direct input[type="file"]
+            submitted = False
+            select_btn = page.locator(
+                '#select-files-button, ytcp-button#select-files-button, '
+                'button:has-text("選取檔案"), button:has-text("選擇檔案"), button:has-text("Select files")'
+            ).first
+            if select_btn.count() > 0 and select_btn.is_visible():
+                _log(f"點擊「選取檔案」並送出影片：{src.name}")
                 try:
-                    cur_title = page.title() or ""
-                except Exception:
-                    pass
-                raise BrowserUploadError(
-                    f"找不到 YouTube Studio 上傳檔案欄位（目前頁面：{cur_title} | {cur_url}）。\n"
-                    f"若為瀏覽器驗證或版面擋住，建議取消勾選無頭模式觀察畫面，或改用官方 API 模式。\n"
-                    f"原始訊息：{exc}"
-                ) from exc
-            _log(f"送出影片檔案：{src.name}")
-            file_input.set_input_files(str(src))
+                    with page.expect_file_chooser(timeout=15_000) as fc_info:
+                        select_btn.click(timeout=10_000)
+                    fc_info.value.set_files(str(src))
+                    submitted = True
+                except Exception as fc_exc:
+                    _log(f"FileChooser 方式未觸發，改用 input[type=file]：{fc_exc}")
+
+            if not submitted:
+                file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
+                try:
+                    file_input.wait_for(state="attached", timeout=30_000)
+                    _log(f"送出影片檔案：{src.name}")
+                    file_input.set_input_files(str(src))
+                except Exception as exc:
+                    cur_url = page.url or ""
+                    cur_title = ""
+                    try:
+                        cur_title = page.title() or ""
+                    except Exception:
+                        pass
+                    raise BrowserUploadError(
+                        f"找不到 YouTube Studio 上傳檔案欄位（目前頁面：{cur_title} | {cur_url}）。\n"
+                        f"若為瀏覽器驗證或版面擋住，建議取消勾選無頭模式觀察畫面，或改用官方 API 模式。\n"
+                        f"原始訊息：{exc}"
+                    ) from exc
             if progress_callback:
                 progress_callback(10.0, "已送出影片檔，等待詳情表單")
 
