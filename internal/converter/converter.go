@@ -96,6 +96,9 @@ func ConvertMedia(
 	if _, err := os.Stat(inputPath); err != nil {
 		return "", fmt.Errorf("找不到來源檔案：%s", inputPath)
 	}
+	if st, err := os.Stat(outputDir); err == nil && !st.IsDir() {
+		outputDir = outputDir + "_Downloads"
+	}
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return "", err
 	}

@@ -91,6 +91,13 @@ func BuildArgs(o Options, ffmpegBin string) []string {
 }
 
 func Download(ctx context.Context, o Options) (*Result, error) {
+	if st, err := os.Stat(o.OutputDir); err == nil && !st.IsDir() {
+		fallback := o.OutputDir + "_Downloads"
+		if o.OnLog != nil {
+			o.OnLog(fmt.Sprintf("輸出路徑「%s」與執行檔同名，自動改存至：%s", o.OutputDir, fallback))
+		}
+		o.OutputDir = fallback
+	}
 	if err := os.MkdirAll(o.OutputDir, 0o755); err != nil {
 		return nil, err
 	}

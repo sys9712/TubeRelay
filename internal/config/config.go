@@ -51,7 +51,7 @@ func NewManager(customBaseDir string) (*Manager, error) {
 
 func DefaultSettings() models.AppSettings {
 	home, _ := os.UserHomeDir()
-	downloads := filepath.Join(home, "Downloads", models.AppName)
+	downloads := filepath.Join(home, "Downloads", "TubeRelay_Downloads")
 	return models.AppSettings{
 		OutputDir:            downloads,
 		MaxConcurrentTasks:   2,
@@ -61,6 +61,17 @@ func DefaultSettings() models.AppSettings {
 		AutoUploadDefault:    true,
 		BrowserHeadless:      false,
 	}
+}
+
+func resolveSafeOutputDir(dir string) string {
+	if dir == "" {
+		return DefaultSettings().OutputDir
+	}
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		// Collides with an existing file (for example the TubeRelay binary in ~/Downloads/TubeRelay)
+		return dir + "_Downloads"
+	}
+	return dir
 }
 
 func (m *Manager) loadFromDisk() models.AppSettings {
@@ -74,9 +85,7 @@ func (m *Manager) loadFromDisk() models.AppSettings {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return def
 	}
-	if s.OutputDir == "" {
-		s.OutputDir = def.OutputDir
-	}
+	s.OutputDir = resolveSafeOutputDir(s.OutputDir)
 	if s.MaxConcurrentTasks < 1 || s.MaxConcurrentTasks > 6 {
 		s.MaxConcurrentTasks = 2
 	}
