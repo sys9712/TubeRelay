@@ -84,6 +84,7 @@ func walkFindFileInput(n *cdp.Node) cdp.NodeID {
 func findShadowFileInputNodeID(ctx context.Context) cdp.NodeID {
 	var found cdp.NodeID
 	_ = chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+		_ = dom.Enable().Do(c)
 		root, err := dom.GetDocument().WithDepth(-1).WithPierce(true).Do(c)
 		if err != nil {
 			return err
@@ -355,9 +356,23 @@ func uploadViaBrowserCDP(
 	}
 
 	if fileNodeID == 0 {
-		var curURL, curTitle string
-		_ = chromedp.Run(tabCtx, chromedp.Location(&curURL), chromedp.Title(&curTitle))
-		return "", "", "", fmt.Errorf("找不到 YouTube Studio 上傳欄位（頁面：%s | %s）。建議改用免費「官方 API 模式」最穩定", curTitle, curURL)
+		var curURL, curTitle, bodySnippet string
+		var pngBuf []byte
+		_ = chromedp.Run(tabCtx,
+			chromedp.Location(&curURL),
+			chromedp.Title(&curTitle),
+			chromedp.Evaluate(`((document.body && document.body.innerText) || "").replace(/\s+/g, " ").trim().slice(0, 260)`, &bodySnippet),
+			chromedp.CaptureScreenshot(&pngBuf),
+		)
+		debugPath := filepath.Join(filepath.Dir(profileDir), "last_upload_debug.png")
+		if len(pngBuf) > 0 {
+			_ = os.WriteFile(debugPath, pngBuf, 0o600)
+			logf("已儲存畫面截圖供診斷：" + debugPath)
+		}
+		if bodySnippet != "" {
+			logf("頁面文字摘要：" + bodySnippet)
+		}
+		return "", "", "", fmt.Errorf("找不到 YouTube Studio 上傳欄位（頁面：%s | %s | 摘要：%s）。建議取消無頭模式查看畫面，或改用免費「官方 API 模式」最穩定", curTitle, curURL, bodySnippet)
 	}
 
 	logf("送出影片檔案：" + filepath.Base(absVideo))
