@@ -3,12 +3,13 @@
 //   - 偵測順序：1) 使用者手動設定路徑 → 2) 應用專屬 bin 目錄（~/.config/TubeRelay/bin）→
 //     3) 執行檔旁與各作業系統常見安裝路徑（Homebrew / WinGet / /usr/bin）→ 4) 系統 PATH。
 //   - 自動安裝：若系統未安裝 yt-dlp 或 FFmpeg，自動從官方可信來源下載對應平台靜態執行檔
-//     （yt-dlp 官方 GitHub Releases、BtbN FFmpeg-Builds、macOS evermeet.cx），
+//     （yt-dlp 官方 GitHub Releases、BtbN FFmpeg-Builds、macOS GitHub ffmpeg-static / Martin Riedl 備援），
 //     採用「先寫入 .tmp 暫存檔再原子改名（os.Rename）」機制避免下載中斷造成檔案毀損。
 package binaries
 
 import (
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -308,9 +309,39 @@ func extractFromZip(zipPath, targetBaseName, destPath string) error {
 	return fmt.Errorf("壓縮檔內找不到 %s", targetBaseName)
 }
 
-// DownloadLatestFFmpeg 依作業系統自動下載並解壓靜態編譯版 ffmpeg 與 ffprobe 至 appBinDir：
+// extractFromGzip 解壓 .gz 單檔至 destPath，採用暫存檔原子改名並賦予 0755 可執行權限。
+func extractFromGzip(gzPath, destPath string) error {
+	in, err := os.Open(gzPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	gr, err := gzip.NewReader(in)
+	if err != nil {
+		return err
+	}
+	defer gr.Close()
+
+	tmp := destPath + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, gr)
+	out.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	_ = os.Chmod(tmp, 0o755)
+	return os.Rename(tmp, destPath)
+}
+
+// DownloadLatestFFmpeg 依作業系統與 CPU 架構自動下載並解壓靜態編譯版 ffmpeg 與 ffprobe 至 appBinDir：
 //   - Windows：下載 BtbN win64-gpl.zip 並解出 ffmpeg.exe / ffprobe.exe
-//   - macOS：下載 evermeet.cx 官方 release zip 並解出 ffmpeg / ffprobe
+//   - macOS：依架構（arm64 / amd64）優先從 GitHub eugeneware/ffmpeg-static 下載原生 .gz，
+//            若主源失敗自動改用 Martin Riedl 官方 macOS Build Server (.zip) 備援，並移除隔離屬性
 //   - Linux：下載 BtbN linux64-gpl.tar.xz，透過系統 tar 解壓並複製 ffmpeg / ffprobe
 func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(string)) (string, error) {
 	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
@@ -342,20 +373,52 @@ func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(stri
 		_ = extractFromZip(archive, "ffprobe.exe", ffprobeDest)
 
 	case "darwin":
+		// 依 macOS CPU 架構選擇對應原生執行檔（Apple Silicon: arm64 / Intel: amd64）
+		ghArch := "x64"
+		mrArch := "amd64"
+		if runtime.GOARCH == "arm64" {
+			ghArch = "arm64"
+			mrArch = "arm64"
+		}
 		if logFn != nil {
-			logFn("正在自動下載 macOS 版 FFmpeg...")
+			logFn(fmt.Sprintf("正在自動下載 macOS (%s) 原生版 FFmpeg...", mrArch))
 		}
-		ffZip := filepath.Join(tmpDir, "ffmpeg.zip")
-		if err := downloadToFile(ctx, "https://evermeet.cx/ffmpeg/getrelease/zip", ffZip); err != nil {
-			return "", fmt.Errorf("下載 macOS FFmpeg 失敗：%w", err)
+
+		// 主源：GitHub Releases (eugeneware/ffmpeg-static)
+		ffGzURL := fmt.Sprintf("https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-%s.gz", ghArch)
+		fpGzURL := fmt.Sprintf("https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffprobe-darwin-%s.gz", ghArch)
+		ffGz := filepath.Join(tmpDir, "ffmpeg.gz")
+
+		if err := downloadToFile(ctx, ffGzURL, ffGz); err == nil {
+			if exErr := extractFromGzip(ffGz, ffmpegDest); exErr != nil {
+				return "", fmt.Errorf("解壓 macOS FFmpeg 失敗：%w", exErr)
+			}
+			fpGz := filepath.Join(tmpDir, "ffprobe.gz")
+			if err2 := downloadToFile(ctx, fpGzURL, fpGz); err2 == nil {
+				_ = extractFromGzip(fpGz, ffprobeDest)
+			}
+		} else {
+			// 備援：Martin Riedl macOS Build Server
+			if logFn != nil {
+				logFn(fmt.Sprintf("GitHub 主源下載失敗（%v），改用備援來源下載 macOS FFmpeg...", err))
+			}
+			ffZip := filepath.Join(tmpDir, "ffmpeg.zip")
+			mrFFURL := fmt.Sprintf("https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release/ffmpeg.zip", mrArch)
+			if err2 := downloadToFile(ctx, mrFFURL, ffZip); err2 != nil {
+				return "", fmt.Errorf("下載 macOS FFmpeg 失敗（主源：%v；備援：%w）", err, err2)
+			}
+			if err2 := extractFromZip(ffZip, "ffmpeg", ffmpegDest); err2 != nil {
+				return "", err2
+			}
+			fpZip := filepath.Join(tmpDir, "ffprobe.zip")
+			mrFPURL := fmt.Sprintf("https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release/ffprobe.zip", mrArch)
+			if err2 := downloadToFile(ctx, mrFPURL, fpZip); err2 == nil {
+				_ = extractFromZip(fpZip, "ffprobe", ffprobeDest)
+			}
 		}
-		if err := extractFromZip(ffZip, "ffmpeg", ffmpegDest); err != nil {
-			return "", err
-		}
-		fpZip := filepath.Join(tmpDir, "ffprobe.zip")
-		if err := downloadToFile(ctx, "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", fpZip); err == nil {
-			_ = extractFromZip(fpZip, "ffprobe", ffprobeDest)
-		}
+		// 移除 macOS Gatekeeper 隔離屬性，避免執行時被系統攔截
+		_ = exec.Command("xattr", "-d", "com.apple.quarantine", ffmpegDest).Run()
+		_ = exec.Command("xattr", "-d", "com.apple.quarantine", ffprobeDest).Run()
 
 	default: // linux
 		url := "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz"

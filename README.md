@@ -56,7 +56,7 @@ go test ./... -v
 | `app.go` | 前後端 IPC 橋接層 | 暴露所有供前端 `window.go.main.App.*` 呼叫的公開方法（設定讀寫、帳號管理、任務入列、原生檔案選擇框與剪貼簿），並以 `EventsEmit` 推送 `task:updated`、`log:line`、`accounts:updated`、`binaries:updated` 事件。 |
 | `internal/models/models.go` | 核心資料模型定義 | 集中定義 `OutputFormat`、`TaskStatus`、`YouTubeAccount`、`UploadOptions`、`MediaTask`、`AppSettings`、`BinaryStatus` 與 `YtDlpVersionInfo`，確保 Go 與前端 JSON 欄位一致。 |
 | `internal/config/config.go` | 本機設定與目錄管理 | 依作業系統建立設定根目錄（Linux `~/.config/TubeRelay`、macOS `~/Library/Application Support/TubeRelay`、Windows `%APPDATA%\TubeRelay`），負責 `settings.json` 讀寫（0600 權限＋原子寫入）與預設輸出資料夾防撞名處理。 |
-| `internal/binaries/binaries.go` | 外部工具偵測與自動安裝 | 依序搜尋使用者指定路徑、應用專屬 `bin/`、常見系統路徑與 `PATH`；提供 `yt-dlp` 版本比對與一鍵下載，以及跨平台靜態版 `FFmpeg` / `FFprobe` 自動下載安裝（Windows/Linux 取自 BtbN、macOS 取自 evermeet.cx）。 |
+| `internal/binaries/binaries.go` | 外部工具偵測與自動安裝 | 依序搜尋使用者指定路徑、應用專屬 `bin/`、常見系統路徑與 `PATH`；提供 `yt-dlp` 版本比對與一鍵下載，以及跨平台靜態版 `FFmpeg` / `FFprobe` 自動下載安裝（Windows/Linux 取自 BtbN、macOS 原生支援 arm64/amd64 取自 GitHub `ffmpeg-static` 與 Martin Riedl 備援）。 |
 | `internal/binaries/cmd_windows.go` / `cmd_unix.go` | 跨平台子行程視窗控制 | 透過 Go build tags 條件編譯：Windows 設定 `CREATE_NO_WINDOW` 避免呼叫 `yt-dlp`/`ffmpeg` 時閃出黑框；Linux/macOS 為空實作。 |
 | `internal/downloader/downloader.go` | 多平台影音下載引擎 | 封裝 `yt-dlp` CLI，以自訂 `--progress-template` 與 `--print` 解析百分比、速度、ETA、標題與最終檔案路徑，另開 goroutine 排空 `stderr` 防死鎖，並支援 Cookies 與自動縮圖下載。 |
 | `internal/converter/converter.go` | 影音轉檔與音訊封裝 | 封裝 `ffprobe`（測總時長）與 `ffmpeg`（`-progress pipe:1` 即時回報進度），支援 MP4/MKV/MP3/M4A 轉檔，並可將純音訊自動搭配封面縮圖封裝成 YouTube 可接受的 MP4。 |
