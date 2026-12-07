@@ -23,6 +23,16 @@ def test_build_ydl_options_formats(tmp_path: Path) -> None:
 
     mkv_opts = build_ydl_options(str(tmp_path), OutputFormat.MKV_BEST)
     assert mkv_opts["merge_output_format"] == "mkv"
+    assert mkv_opts["socket_timeout"] == 30
+
+
+def test_compute_progress_percent_fallbacks() -> None:
+    from media_transfer.core.downloader import _compute_progress_percent
+
+    assert _compute_progress_percent({"downloaded_bytes": 50, "total_bytes": 100}) == 50.0
+    assert _compute_progress_percent({"fragment_index": 5, "fragment_count": 20}) == 25.0
+    assert _compute_progress_percent({"_percent_str": "\x1b[0;94m 62.5%\x1b[0m"}) == 62.5
+    assert _compute_progress_percent({}) == 0.0
 
 
 @pytest.mark.skipif(find_ffmpeg() is None, reason="ffmpeg not installed")

@@ -228,6 +228,22 @@ class DownloadTab(QWidget):
         queue_layout.addLayout(bottom_row)
         layout.addWidget(queue_group, stretch=1)
 
+        # --- Live activity log ---
+        log_group = QGroupBox("即時執行日誌（可檢視 yt-dlp / FFmpeg / YouTube 上傳詳細狀態與錯誤訊息）")
+        log_layout = QVBoxLayout(log_group)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(400)
+        self.log_view.setMaximumHeight(115)
+        self.log_view.setPlaceholderText("任務開始後，這裡會顯示即時解析、下載、轉檔與錯誤訊息...")
+        log_layout.addWidget(self.log_view)
+        layout.addWidget(log_group)
+
+        self._last_status_by_task_id: dict[str, TaskStatus] = {}
+
+    def append_log(self, message: str) -> None:
+        self.log_view.appendPlainText(message)
+
     def sync_default_output_dir(self) -> None:
         settings = self._settings_provider()
         if not self.output_dir_edit.text().strip():
@@ -329,9 +345,21 @@ class DownloadTab(QWidget):
 
         self.url_input.clear()
 
+    def _retry_task(self, old_task: MediaTask) -> None:
+        new_task = MediaTask(
+            url=old_task.url,
+            output_dir=old_task.output_dir,
+            output_format=old_task.output_format,
+            upload_options=old_task.upload_options,
+            title=old_task.title,
+            source_local_file=old_task.source_local_file,
+        )
+        self._queue_manager.enqueue(new_task)
+
     def update_task_row(self, task: MediaTask) -> None:
         """Thread-safe slot called on the UI thread when a task updates."""
-        if task.task_id not in self._row_by_task_id:
+        is_new_row = task.task_id not in self._row_by_task_id
+        if is_new_row:
             row = self.table.rowCount()
             self.table.insertRow(row)
             self._row_by_task_id[task.task_id] = row
@@ -346,15 +374,19 @@ class DownloadTab(QWidget):
             self.table.setCellWidget(row, 3, pbar)
 
             self.table.setItem(row, 4, QTableWidgetItem(""))
-            self.table.setCellWidget(row, 5, self._create_action_widget(task))
-            self.table.setRowHeight(row, 38)
+            self.table.setRowHeight(row, 40)
 
         row = self._row_by_task_id[task.task_id]
         title_text = task.title or task.url
+        has_second_line = False
         if task.error_message and task.status == TaskStatus.FAILED:
             title_text = f"{title_text}\n錯誤：{task.error_message}"
+            has_second_line = True
         elif task.youtube_url:
             title_text = f"{title_text}\nYouTube：{task.youtube_url}"
+            has_second_line = True
+
+        self.table.setRowHeight(row, 54 if has_second_line else 40)
 
         title_item = self.table.item(row, 0)
         if title_item:
@@ -381,7 +413,11 @@ class DownloadTab(QWidget):
             speed_item.setText(speed_eta or "—")
             speed_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.table.setCellWidget(row, 5, self._create_action_widget(task))
+        prev_status = self._last_status_by_task_id.get(task.task_id)
+        if is_new_row or prev_status != task.status:
+            self._last_status_by_task_id[task.task_id] = task.status
+            self.table.setCellWidget(row, 5, self._create_action_widget(task))
+
         self._update_summary()
 
     def _create_action_widget(self, task: MediaTask) -> QWidget:
@@ -401,6 +437,10 @@ class DownloadTab(QWidget):
             cancel_btn.clicked.connect(lambda: self._queue_manager.cancel_task(task.task_id))
             h.addWidget(cancel_btn)
         else:
+            if task.status in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+                retry_btn = QPushButton("重試")
+                retry_btn.clicked.connect(lambda: self._retry_task(task))
+                h.addWidget(retry_btn)
             if task.output_path and Path(task.output_path).exists():
                 open_btn = QPushButton("資料夾")
                 open_btn.clicked.connect(lambda: open_path_in_file_manager(task.output_path))
@@ -417,9 +457,9 @@ class DownloadTab(QWidget):
         removed_ids = set(self._queue_manager.remove_finished_tasks())
         if not removed_ids:
             return
-        # Rebuild table cleanly from remaining tasks
         self.table.setRowCount(0)
         self._row_by_task_id.clear()
+        self._last_status_by_task_id.clear()
         for task in self._queue_manager.list_tasks():
             self.update_task_row(task)
         self._update_summary()

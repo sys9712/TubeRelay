@@ -22,6 +22,7 @@ from media_transfer.core.youtube_uploader import (
 from media_transfer.models import MediaTask, OutputFormat, TaskStatus
 
 TaskListener = Callable[[MediaTask], None]
+LogListener = Callable[[str], None]
 
 
 class TaskQueueManager:
@@ -32,10 +33,12 @@ class TaskQueueManager:
         settings_provider: Callable[[], AppSettings],
         account_manager: YouTubeAccountManager,
         on_task_updated: Optional[TaskListener] = None,
+        on_log: Optional[LogListener] = None,
     ) -> None:
         self._settings_provider = settings_provider
         self._account_manager = account_manager
         self._on_task_updated = on_task_updated
+        self._on_log = on_log
         self._lock = threading.RLock()
         self._tasks: dict[str, MediaTask] = {}
         self._task_order: list[str] = []
@@ -102,6 +105,10 @@ class TaskQueueManager:
         if self._on_task_updated:
             self._on_task_updated(task)
 
+    def _log(self, msg: str) -> None:
+        if self._on_log:
+            self._on_log(msg)
+
     def _run_task(self, task_id: str, cancel_event: threading.Event) -> None:
         task = self.get_task(task_id)
         if task is None:
@@ -122,6 +129,7 @@ class TaskQueueManager:
                     task.status = TaskStatus.CONVERTING
                     task.progress = 0.0
                     self._notify(task)
+                    self._log(f"開始轉檔：{src.name} -> {task.output_format.extension.upper()}")
 
                     def _conv_cb(pct: float, _phase: str) -> None:
                         task.progress = pct
@@ -141,6 +149,7 @@ class TaskQueueManager:
                 # Network download via yt-dlp
                 task.status = TaskStatus.DOWNLOADING
                 task.progress = 0.0
+                task.speed_text = "正在解析網址..."
                 self._notify(task)
 
                 def _dl_cb(pct: float, speed: str, eta: str, phase: str) -> None:
@@ -162,6 +171,7 @@ class TaskQueueManager:
                     cookies_file=settings.cookies_file,
                     write_thumbnail=task.upload_options.enabled and task.output_format.is_audio_only,
                     progress_callback=_dl_cb,
+                    log_callback=self._log,
                     cancel_event=cancel_event,
                 )
                 task.title = dl_result.title
@@ -181,6 +191,7 @@ class TaskQueueManager:
                     task.status = TaskStatus.CONVERTING
                     task.progress = 0.0
                     self._notify(task)
+                    self._log(f"將純音訊封裝為 YouTube 相容 MP4：{Path(upload_file).name}")
 
                     def _wrap_cb(pct: float, _phase: str) -> None:
                         task.progress = pct
@@ -197,9 +208,10 @@ class TaskQueueManager:
 
                 task.status = TaskStatus.UPLOADING
                 task.progress = 0.0
-                task.speed_text = ""
+                task.speed_text = "上傳至 YouTube..."
                 task.eta_text = ""
                 self._notify(task)
+                self._log(f"開始上傳 YouTube：{task.title or Path(upload_file).name}")
 
                 def _up_cb(pct: float, _phase: str) -> None:
                     task.progress = pct
@@ -218,6 +230,7 @@ class TaskQueueManager:
                 )
                 task.youtube_video_id = up_result.video_id
                 task.youtube_url = up_result.url
+                self._log(f"YouTube 上傳完成：{up_result.url}")
 
                 if temp_wrapped_file:
                     Path(temp_wrapped_file).unlink(missing_ok=True)
@@ -234,10 +247,12 @@ class TaskQueueManager:
             task.error_message = "已取消"
             task.speed_text = ""
             task.eta_text = ""
+            self._log(f"任務已取消：{task.title or task.url}")
             self._notify(task)
         except Exception as exc:
             task.status = TaskStatus.FAILED
             task.error_message = str(exc)
             task.speed_text = ""
             task.eta_text = ""
+            self._log(f"[失敗] {task.title or task.url} -> {exc}")
             self._notify(task)

@@ -22,6 +22,7 @@ class MainWindow(QMainWindow):
     """Main standalone window (no local HTTP server required)."""
 
     task_updated_signal = Signal(object)  # MediaTask
+    log_signal = Signal(str)
 
     def __init__(self, config_manager: ConfigManager | None = None) -> None:
         super().__init__()
@@ -30,16 +31,18 @@ class MainWindow(QMainWindow):
         self.account_manager = YouTubeAccountManager(self.config_manager)
 
         self.task_updated_signal.connect(self._handle_task_updated)
+        self.log_signal.connect(self._handle_log)
 
         self.queue_manager = TaskQueueManager(
             settings_provider=self.get_settings,
             account_manager=self.account_manager,
             on_task_updated=lambda task: self.task_updated_signal.emit(task),
+            on_log=lambda msg: self.log_signal.emit(msg),
         )
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} v{__version__}")
-        self.resize(1120, 760)
-        self.setMinimumSize(900, 620)
+        self.resize(1120, 800)
+        self.setMinimumSize(900, 640)
 
         self._build_ui()
         self._update_status_bar()
@@ -89,6 +92,9 @@ class MainWindow(QMainWindow):
 
     def _handle_task_updated(self, task: MediaTask) -> None:
         self.download_tab.update_task_row(task)
+
+    def _handle_log(self, msg: str) -> None:
+        self.download_tab.append_log(msg)
 
     def _on_accounts_changed(self) -> None:
         self.download_tab.refresh_accounts()
