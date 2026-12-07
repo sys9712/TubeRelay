@@ -162,11 +162,39 @@ func (a *App) SetClipboardText(text string) error {
 }
 
 func (a *App) UpdateYtDlp() (string, error) {
-	return binaries.DownloadLatestYtDlp(a.ctx, a.cfg.BinDir, func(msg string) {
+	p, err := binaries.DownloadLatestYtDlp(a.ctx, a.cfg.BinDir, func(msg string) {
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "log:line", msg)
 		}
 	})
+	if err == nil && a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "binaries:updated", a.GetBinaryStatus())
+	}
+	return p, err
+}
+
+func (a *App) InstallFFmpeg() (string, error) {
+	p, err := binaries.DownloadLatestFFmpeg(a.ctx, a.cfg.BinDir, func(msg string) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "log:line", msg)
+		}
+	})
+	if err == nil && a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "binaries:updated", a.GetBinaryStatus())
+	}
+	return p, err
+}
+
+func (a *App) EnsureDependencies() {
+	go func() {
+		st := a.GetBinaryStatus()
+		if !st.YtDlpFound {
+			_, _ = a.UpdateYtDlp()
+		}
+		if !st.FFmpegFound {
+			_, _ = a.InstallFFmpeg()
+		}
+	}()
 }
 
 // --- YouTube Accounts ---

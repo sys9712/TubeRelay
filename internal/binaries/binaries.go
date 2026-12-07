@@ -1,6 +1,7 @@
 package binaries
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -229,4 +230,156 @@ func FetchLatestYtDlpTag(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(payload.TagName), nil
+}
+
+func downloadToFile(ctx context.Context, url, dest string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "TubeRelay")
+	client := &http.Client{Timeout: 8 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(f, resp.Body)
+	return err
+}
+
+func extractFromZip(zipPath, targetBaseName, destPath string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	want := strings.ToLower(targetBaseName)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if strings.ToLower(filepath.Base(f.Name)) == want {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			tmp := destPath + ".tmp"
+			out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				rc.Close()
+				return err
+			}
+			_, copyErr := io.Copy(out, rc)
+			rc.Close()
+			out.Close()
+			if copyErr != nil {
+				_ = os.Remove(tmp)
+				return copyErr
+			}
+			_ = os.Chmod(tmp, 0o755)
+			return os.Rename(tmp, destPath)
+		}
+	}
+	return fmt.Errorf("壓縮檔內找不到 %s", targetBaseName)
+}
+
+// DownloadLatestFFmpeg automatically downloads static ffmpeg & ffprobe binaries into appBinDir.
+func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(string)) (string, error) {
+	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
+		return "", err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "tuberelay-ffmpeg-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	ffmpegDest := filepath.Join(appBinDir, exeName("ffmpeg"))
+	ffprobeDest := filepath.Join(appBinDir, exeName("ffprobe"))
+
+	switch runtime.GOOS {
+	case "windows":
+		url := "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip"
+		if logFn != nil {
+			logFn("正在自動下載 Windows 版 FFmpeg...")
+		}
+		archive := filepath.Join(tmpDir, "ffmpeg.zip")
+		if err := downloadToFile(ctx, url, archive); err != nil {
+			return "", fmt.Errorf("下載 FFmpeg 失敗：%w", err)
+		}
+		if err := extractFromZip(archive, "ffmpeg.exe", ffmpegDest); err != nil {
+			return "", err
+		}
+		_ = extractFromZip(archive, "ffprobe.exe", ffprobeDest)
+
+	case "darwin":
+		if logFn != nil {
+			logFn("正在自動下載 macOS 版 FFmpeg...")
+		}
+		ffZip := filepath.Join(tmpDir, "ffmpeg.zip")
+		if err := downloadToFile(ctx, "https://evermeet.cx/ffmpeg/getrelease/zip", ffZip); err != nil {
+			return "", fmt.Errorf("下載 macOS FFmpeg 失敗：%w", err)
+		}
+		if err := extractFromZip(ffZip, "ffmpeg", ffmpegDest); err != nil {
+			return "", err
+		}
+		fpZip := filepath.Join(tmpDir, "ffprobe.zip")
+		if err := downloadToFile(ctx, "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", fpZip); err == nil {
+			_ = extractFromZip(fpZip, "ffprobe", ffprobeDest)
+		}
+
+	default: // linux
+		url := "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz"
+		if logFn != nil {
+			logFn("正在自動下載 Linux 版 FFmpeg（約 90MB，請稍候）...")
+		}
+		archive := filepath.Join(tmpDir, "ffmpeg.tar.xz")
+		if err := downloadToFile(ctx, url, archive); err != nil {
+			return "", fmt.Errorf("下載 Linux FFmpeg 失敗：%w", err)
+		}
+		extractDir := filepath.Join(tmpDir, "out")
+		_ = os.MkdirAll(extractDir, 0o755)
+		cmd := exec.CommandContext(ctx, "tar", "-xf", archive, "-C", extractDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("解壓 Linux FFmpeg 失敗：%s (%w)", strings.TrimSpace(string(out)), err)
+		}
+		foundFF := false
+		_ = filepath.WalkDir(extractDir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			base := filepath.Base(p)
+			if base == "ffmpeg" {
+				if b, rErr := os.ReadFile(p); rErr == nil {
+					if wErr := os.WriteFile(ffmpegDest, b, 0o755); wErr == nil {
+						foundFF = true
+					}
+				}
+			} else if base == "ffprobe" {
+				if b, rErr := os.ReadFile(p); rErr == nil {
+					_ = os.WriteFile(ffprobeDest, b, 0o755)
+				}
+			}
+			return nil
+		})
+		if !foundFF {
+			return "", fmt.Errorf("解壓後找不到 ffmpeg 執行檔")
+		}
+	}
+
+	if logFn != nil {
+		logFn("FFmpeg 自動安裝完成：" + ffmpegDest)
+	}
+	return ffmpegDest, nil
 }

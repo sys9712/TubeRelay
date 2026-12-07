@@ -91,7 +91,11 @@ func ConvertMedia(
 ) (string, error) {
 	ffmpeg := binaries.FindBinary("ffmpeg", configuredFFmpeg, appBinDir)
 	if ffmpeg == "" {
-		return "", fmt.Errorf("找不到 ffmpeg，請先安裝 ffmpeg 或在設定中指定路徑")
+		var err error
+		ffmpeg, err = binaries.DownloadLatestFFmpeg(ctx, appBinDir, nil)
+		if err != nil {
+			return "", fmt.Errorf("找不到 ffmpeg 且自動安裝失敗：%w", err)
+		}
 	}
 	if _, err := os.Stat(inputPath); err != nil {
 		return "", fmt.Errorf("找不到來源檔案：%s", inputPath)
@@ -144,7 +148,11 @@ func WrapAudioAsMP4ForYouTube(
 ) (string, error) {
 	ffmpeg := binaries.FindBinary("ffmpeg", configuredFFmpeg, appBinDir)
 	if ffmpeg == "" {
-		return "", fmt.Errorf("找不到 ffmpeg，無法將純音訊封裝為 YouTube 相容 MP4")
+		var err error
+		ffmpeg, err = binaries.DownloadLatestFFmpeg(ctx, appBinDir, nil)
+		if err != nil {
+			return "", fmt.Errorf("找不到 ffmpeg 且自動安裝失敗：%w", err)
+		}
 	}
 
 	stem := strings.TrimSuffix(filepath.Base(audioPath), filepath.Ext(audioPath))

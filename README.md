@@ -6,15 +6,15 @@
 
 - **極致輕量原生單一執行檔（Go + Wails v2）**：
   - 使用系統原生 WebView（Win11 WebView2 / macOS WebKit / Linux WebKit2GTK），不打包 Qt6、不打包 Electron、不打包 Playwright Node.js。
-- **多平台影音下載（內建一鍵下載／更新 `yt-dlp`）**：
+- **多平台影音下載與自動引擎安裝（`yt-dlp` + `FFmpeg`）**：
   - 支援 YouTube、Bilibili、X (Twitter)、Instagram 等數百個網站。
-  - 若電腦尚未安裝 `yt-dlp`，首次下載或點擊「一鍵下載 / 更新 yt-dlp」會自動取得最新版官方引擎，日後 YouTube 改版免重新編譯軟體。
+  - 若電腦尚未安裝 `yt-dlp` 或 `FFmpeg`，啟動或執行時會自動偵測並下載安裝至本機設定目錄，開箱即用。
 - **格式轉換與音訊擷取（FFmpeg）**：
   - `MP4 (最佳畫質 / 1080p / 720p)`、`MKV`、`MP3 (320kbps)`、`M4A (256kbps)`。
   - 純音訊上傳 YouTube 時自動封裝成 MP4。
 - **雙模式多組 YouTube 帳號管理**：
-  - **官方 API 模式（推薦純背景）**：Google Cloud Console 免費版（免信用卡），授權一次後 100% 純網路背景上傳、絕不跳瀏覽器驗證。
-  - **瀏覽器模式（免 Google Cloud）**：使用 Go 原生 `chromedp` (CDP) 直接連線本機 Chrome / Edge，無每日 6 支影片配額限制。
+  - **官方 API 模式（推薦純背景）**：Google Cloud Console 免費版（每日 100 支影片獨立上傳配額、免信用卡），授權一次後 100% 純網路背景上傳、絕不跳瀏覽器驗證。
+  - **瀏覽器模式（免 Google Cloud）**：使用 Go 原生 `chromedp` (CDP) 直接連線本機 Chrome / Edge 登入 YouTube Studio 上傳。
 
 ---
 

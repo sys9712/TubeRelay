@@ -557,8 +557,63 @@ $("btn-clear-secrets").onclick = async () => {
   showToast("已清除憑證檔路徑");
 };
 
+// --- Custom Modal Dialog (replaces browser prompt/confirm which WebKit2GTK disables) ---
+function showModal({ title, message, showInput = false, defaultValue = "", danger = false }) {
+  return new Promise((resolve) => {
+    const backdrop = $("app-modal");
+    const titleEl = $("modal-title");
+    const msgEl = $("modal-message");
+    const inputEl = $("modal-input");
+    const okBtn = $("modal-ok");
+    const cancelBtn = $("modal-cancel");
+
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    okBtn.className = danger ? "btn danger" : "btn primary";
+
+    if (showInput) {
+      inputEl.classList.remove("hidden");
+      inputEl.value = defaultValue || "";
+    } else {
+      inputEl.classList.add("hidden");
+    }
+
+    backdrop.classList.remove("hidden");
+    if (showInput) {
+      setTimeout(() => { inputEl.focus(); inputEl.select(); }, 30);
+    } else {
+      setTimeout(() => okBtn.focus(), 30);
+    }
+
+    const cleanup = (val) => {
+      backdrop.classList.add("hidden");
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      inputEl.onkeydown = null;
+      resolve(val);
+    };
+
+    okBtn.onclick = () => cleanup(showInput ? inputEl.value : true);
+    cancelBtn.onclick = () => cleanup(showInput ? null : false);
+    inputEl.onkeydown = (e) => {
+      if (e.key === "Enter") cleanup(inputEl.value);
+      if (e.key === "Escape") cleanup(null);
+    };
+  });
+}
+
 async function runLogin(mode, existingId = "") {
-  const label = existingId ? "" : (prompt("輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳）：", "") || "");
+  let label = "";
+  if (!existingId) {
+    const entered = await showModal({
+      title: mode === "api" ? "官方 API 授權登入" : "瀏覽器登入 YouTube 帳號",
+      message: "請輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳）：",
+      showInput: true,
+      defaultValue: "",
+    });
+    if (entered === null) return;
+    label = entered.trim();
+  }
   const btn = mode === "api" ? $("btn-login-api") : $("btn-login-browser");
   btn.disabled = true;
   showToast(mode === "api" ? "請在瀏覽器完成 Google OAuth 授權..." : "請在開啟的瀏覽器登入 YouTube Studio...", 5000);
@@ -583,25 +638,39 @@ $("btn-relogin-acc").onclick = () => {
   runLogin(acc.auth_mode, acc.account_id);
 };
 $("btn-default-acc").onclick = async () => {
-  if (!state.selectedAccountId) return showToast("請先選取帳號");
+  if (!state.selectedAccountId) return showToast("請先點選列表中的一個帳號");
   await App().SetDefaultAccount(state.selectedAccountId);
   renderAccounts(await App().ListAccounts());
+  showToast("已設為預設帳號");
 };
 $("btn-rename-acc").onclick = async () => {
   const acc = state.accounts.find((a) => a.account_id === state.selectedAccountId);
-  if (!acc) return showToast("請先選取帳號");
-  const next = prompt("輸入新的備註標籤：", acc.custom_label || "");
+  if (!acc) return showToast("請先點選列表中的一個帳號");
+  const next = await showModal({
+    title: "修改備註標籤",
+    message: `頻道：${acc.channel_title}`,
+    showInput: true,
+    defaultValue: acc.custom_label || "",
+  });
   if (next !== null) {
-    await App().RenameAccount(acc.account_id, next);
+    await App().RenameAccount(acc.account_id, next.trim());
     renderAccounts(await App().ListAccounts());
+    showToast("已更新備註標籤");
   }
 };
 $("btn-remove-acc").onclick = async () => {
-  if (!state.selectedAccountId) return showToast("請先選取帳號");
-  if (!confirm("確定要移除此帳號與本機授權資料？")) return;
-  await App().RemoveAccount(state.selectedAccountId);
+  const acc = state.accounts.find((a) => a.account_id === state.selectedAccountId);
+  if (!acc) return showToast("請先點選列表中的一個帳號");
+  const ok = await showModal({
+    title: "移除 YouTube 帳號",
+    message: `確定要移除「${acc.channel_title}」與其本機授權資料嗎？`,
+    danger: true,
+  });
+  if (!ok) return;
+  await App().RemoveAccount(acc.account_id);
   state.selectedAccountId = "";
   renderAccounts(await App().ListAccounts());
+  showToast("已移除帳號");
 };
 
 // Settings tab
@@ -622,6 +691,23 @@ $("btn-pick-ffmpeg").onclick = async () => {
   if (f) $("set-ffmpeg").value = f;
 };
 $("btn-clear-ffmpeg").onclick = () => ($("set-ffmpeg").value = "");
+$("btn-install-ffmpeg").onclick = async () => {
+  const btn = $("btn-install-ffmpeg");
+  btn.disabled = true;
+  btn.textContent = "下載安裝中...";
+  showToast("正在背景下載並安裝 FFmpeg，進度顯示於下方日誌...", 5000);
+  try {
+    const p = await App().InstallFFmpeg();
+    showToast("FFmpeg 自動安裝完成！");
+    appendLog(`FFmpeg 安裝完成：${p}`);
+    await refreshStatusBar();
+  } catch (e) {
+    showToast(String(e), 5500);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "自動下載安裝";
+  }
+};
 $("btn-pick-cookies").onclick = async () => {
   const f = await App().SelectAnyFile("選擇 cookies.txt");
   if (f) $("set-cookies-file").value = f;
@@ -689,10 +775,15 @@ window.addEventListener("DOMContentLoaded", async () => {
   await refreshStatusBar();
   syncAutoUploadUI();
   checkYtDlpVersion(false);
+  App().EnsureDependencies();
 
   if (Runtime()) {
     Runtime().EventsOn("task:updated", (t) => upsertTask(t));
     Runtime().EventsOn("log:line", (msg) => appendLog(msg));
     Runtime().EventsOn("accounts:updated", (accs) => renderAccounts(accs));
+    Runtime().EventsOn("binaries:updated", () => {
+      refreshStatusBar();
+      checkYtDlpVersion(false);
+    });
   }
 });

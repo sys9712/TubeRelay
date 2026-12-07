@@ -120,6 +120,16 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 	}
 
 	ffmpegBin := binaries.FindBinary("ffmpeg", o.FFmpegPath, o.AppBinDir)
+	if ffmpegBin == "" {
+		if o.OnLog != nil {
+			o.OnLog("本機未偵測到 FFmpeg，正在自動下載安裝...")
+		}
+		if installedFF, err := binaries.DownloadLatestFFmpeg(ctx, o.AppBinDir, o.OnLog); err == nil {
+			ffmpegBin = installedFF
+		} else if o.OnLog != nil {
+			o.OnLog(fmt.Sprintf("[警告] 自動安裝 FFmpeg 失敗（%v），將嘗試繼續下載...", err))
+		}
+	}
 	args := BuildArgs(o, ffmpegBin)
 
 	if o.OnLog != nil {
