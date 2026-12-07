@@ -26,6 +26,7 @@ import (
 	"github.com/sys9712/TubeRelay/internal/config"
 	"github.com/sys9712/TubeRelay/internal/models"
 	"github.com/sys9712/TubeRelay/internal/queue"
+	"github.com/sys9712/TubeRelay/internal/translator"
 	"github.com/sys9712/TubeRelay/internal/youtube"
 )
 
@@ -304,14 +305,15 @@ func parseTags(raw, fallback string) []string {
 
 // BatchEnqueueRequest 封裝前端「批次連結下載」表單提交的參數。
 type BatchEnqueueRequest struct {
-	RawText       string `json:"raw_text"`       // 使用者貼上的多行網址原始文字
-	OutputDir     string `json:"output_dir"`     // 輸出資料夾（留空則用全域設定）
-	OutputFormat  string `json:"output_format"`  // 目標輸出格式（例如 mp4 / mp3 / source）
-	AutoUpload    bool   `json:"auto_upload"`    // 下載完成後是否自動上傳至 YouTube
-	AccountID     string `json:"account_id"`     // 指定上傳的 YouTube 帳號 ID
-	PrivacyStatus string `json:"privacy_status"` // 上傳隱私權（private / unlisted / public）
-	TagsRaw       string `json:"tags_raw"`       // 逗號分隔的影片標籤
-	Description   string `json:"description"`    // 影片說明（留空沿用設定預設值或原影片說明）
+	RawText             string `json:"raw_text"`              // 使用者貼上的多行網址原始文字
+	OutputDir           string `json:"output_dir"`            // 輸出資料夾（留空則用全域設定）
+	OutputFormat        string `json:"output_format"`         // 目標輸出格式（例如 mp4 / mp3 / source）
+	AutoUpload          bool   `json:"auto_upload"`           // 下載完成後是否自動上傳至 YouTube
+	AccountID           string `json:"account_id"`            // 指定上傳的 YouTube 帳號 ID
+	PrivacyStatus       string `json:"privacy_status"`        // 上傳隱私權（private / unlisted / public）
+	TagsRaw             string `json:"tags_raw"`              // 逗號分隔的影片標籤
+	Description         string `json:"description"`           // 影片說明（留空沿用設定預設值或原影片說明）
+	TranslateTargetLang string `json:"translate_target_lang"` // 自動翻譯目標語系（空字串表示不翻譯）
 }
 
 // EnqueueBatch 解析多行連結文字，驗證必要參數與外部工具（yt-dlp / FFmpeg）後逐一建立任務加入背景下載佇列，回傳成功加入的任務數。
@@ -357,13 +359,14 @@ func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
 			OutputDir:    outDir,
 			OutputFormat: models.OutputFormat(req.OutputFormat),
 			UploadOptions: models.UploadOptions{
-				Enabled:       req.AutoUpload,
-				AccountID:     req.AccountID,
-				Description:   desc,
-				Tags:          tags,
-				PrivacyStatus: priv,
-				CategoryID:    s.DefaultCategoryID,
-				MadeForKids:   s.DefaultMadeForKids,
+				Enabled:             req.AutoUpload,
+				AccountID:           req.AccountID,
+				Description:         desc,
+				Tags:                tags,
+				PrivacyStatus:       priv,
+				CategoryID:          s.DefaultCategoryID,
+				MadeForKids:         s.DefaultMadeForKids,
+				TranslateTargetLang: strings.TrimSpace(req.TranslateTargetLang),
 			},
 		})
 	}
@@ -372,16 +375,17 @@ func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
 
 // LocalTaskRequest 封裝前端「本機檔案轉檔 / 上傳」表單提交的參數。
 type LocalTaskRequest struct {
-	SourceFile    string `json:"source_file"`    // 本機影音檔案絕對路徑
-	OutputDir     string `json:"output_dir"`     // 轉檔後的輸出資料夾
-	OutputFormat  string `json:"output_format"`  // 目標格式（source 表示維持原格式直接上傳）
-	EnableUpload  bool   `json:"enable_upload"`  // 是否上傳至 YouTube
-	AccountID     string `json:"account_id"`     // 目標 YouTube 帳號 ID
-	Title         string `json:"title"`          // 上傳標題（留空自動取檔名）
-	Description   string `json:"description"`    // 影片說明文字
-	TagsRaw       string `json:"tags_raw"`       // 逗號分隔標籤
-	PrivacyStatus string `json:"privacy_status"` // 隱私權設定
-	MadeForKids   bool   `json:"made_for_kids"`  // 是否為兒童專屬內容
+	SourceFile          string `json:"source_file"`           // 本機影音檔案絕對路徑
+	OutputDir           string `json:"output_dir"`            // 轉檔後的輸出資料夾
+	OutputFormat        string `json:"output_format"`         // 目標格式（source 表示維持原格式直接上傳）
+	EnableUpload        bool   `json:"enable_upload"`         // 是否上傳至 YouTube
+	AccountID           string `json:"account_id"`            // 目標 YouTube 帳號 ID
+	Title               string `json:"title"`                 // 上傳標題（留空自動取檔名）
+	Description         string `json:"description"`           // 影片說明文字
+	TagsRaw             string `json:"tags_raw"`              // 逗號分隔標籤
+	PrivacyStatus       string `json:"privacy_status"`        // 隱私權設定
+	MadeForKids         bool   `json:"made_for_kids"`         // 是否為兒童專屬內容
+	TranslateTargetLang string `json:"translate_target_lang"` // 自動翻譯目標語系（空字串表示不翻譯）
 }
 
 // EnqueueLocalTask 驗證 FFmpeg 與本機檔案存在後，建立本機轉檔/上傳任務加入佇列。
@@ -411,17 +415,31 @@ func (a *App) EnqueueLocalTask(req LocalTaskRequest) error {
 		OutputFormat:    models.OutputFormat(req.OutputFormat),
 		SourceLocalFile: req.SourceFile,
 		UploadOptions: models.UploadOptions{
-			Enabled:       req.EnableUpload,
-			AccountID:     req.AccountID,
-			TitleOverride: title,
-			Description:   req.Description,
-			Tags:          parseTags(req.TagsRaw, s.DefaultTags),
-			PrivacyStatus: req.PrivacyStatus,
-			CategoryID:    s.DefaultCategoryID,
-			MadeForKids:   req.MadeForKids,
+			Enabled:             req.EnableUpload,
+			AccountID:           req.AccountID,
+			TitleOverride:       title,
+			Description:         req.Description,
+			Tags:                parseTags(req.TagsRaw, s.DefaultTags),
+			PrivacyStatus:       req.PrivacyStatus,
+			CategoryID:          s.DefaultCategoryID,
+			MadeForKids:         req.MadeForKids,
+			TranslateTargetLang: strings.TrimSpace(req.TranslateTargetLang),
 		},
 	})
 	return nil
+}
+
+// TestTranslate 供「設定」頁面測試目前選擇的翻譯引擎（Google 免費翻譯 / Gemini）與 API Key 是否正常運作。
+func (a *App) TestTranslate(text, targetLang, provider, geminiKey, geminiModel string) (string, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	translated, used, err := translator.TranslateText(ctx, text, targetLang, provider, geminiKey, geminiModel)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("[%s] %s", used, translated), nil
 }
 
 // UploadCompletedTask 將佇列中已完成下載但尚未上傳的檔案，一鍵建立為新的上傳任務送往指定 YouTube 帳號。
@@ -447,16 +465,17 @@ func (a *App) UploadCompletedTask(taskID, accountID, privacyStatus, tagsRaw stri
 	}
 	s := a.cfg.Get()
 	return a.EnqueueLocalTask(LocalTaskRequest{
-		SourceFile:    target.OutputPath,
-		OutputDir:     target.OutputDir,
-		OutputFormat:  string(target.OutputFormat),
-		EnableUpload:  true,
-		AccountID:     accountID,
-		Title:         target.Title,
-		Description:   s.DefaultDescription,
-		TagsRaw:       tagsRaw,
-		PrivacyStatus: privacyStatus,
-		MadeForKids:   s.DefaultMadeForKids,
+		SourceFile:          target.OutputPath,
+		OutputDir:           target.OutputDir,
+		OutputFormat:        string(target.OutputFormat),
+		EnableUpload:        true,
+		AccountID:           accountID,
+		Title:               target.Title,
+		Description:         s.DefaultDescription,
+		TagsRaw:             tagsRaw,
+		PrivacyStatus:       privacyStatus,
+		MadeForKids:         s.DefaultMadeForKids,
+		TranslateTargetLang: s.TranslateTargetLang,
 	})
 }
 

@@ -92,14 +92,15 @@ func (a YouTubeAccount) DisplayName() string {
 
 // UploadOptions 封裝單一任務上傳至 YouTube 時所需的全部參數與中繼資料。
 type UploadOptions struct {
-	Enabled       bool     `json:"enabled"`        // 是否啟用自動上傳至 YouTube
-	AccountID     string   `json:"account_id"`     // 指定目標 YouTube 帳號 ID（空值則使用預設帳號）
-	TitleOverride string   `json:"title_override"` // 自訂影片標題（留空則沿用下載標題或檔名）
-	Description   string   `json:"description"`    // 影片說明文字
-	Tags          []string `json:"tags"`           // 影片標籤清單
-	PrivacyStatus string   `json:"privacy_status"` // 隱私權："private" / "unlisted" / "public"
-	CategoryID    string   `json:"category_id"`    // YouTube 分類代碼（預設 "22" 人物與網誌）
-	MadeForKids   bool     `json:"made_for_kids"`  // 是否標記為「為兒童打造」
+	Enabled             bool     `json:"enabled"`               // 是否啟用自動上傳至 YouTube
+	AccountID           string   `json:"account_id"`            // 指定目標 YouTube 帳號 ID（空值則使用預設帳號）
+	TitleOverride       string   `json:"title_override"`        // 自訂影片標題（留空則沿用下載標題或檔名）
+	Description         string   `json:"description"`           // 影片說明文字
+	Tags                []string `json:"tags"`                  // 影片標籤清單
+	PrivacyStatus       string   `json:"privacy_status"`        // 隱私權："private" / "unlisted" / "public"
+	CategoryID          string   `json:"category_id"`           // YouTube 分類代碼（預設 "22" 人物與網誌）
+	MadeForKids         bool     `json:"made_for_kids"`         // 是否標記為「為兒童打造」
+	TranslateTargetLang string   `json:"translate_target_lang"` // 自動翻譯目標語系（空字串表示不翻譯，如 "zh-TW"、"en"、"ja"）
 }
 
 // MediaTask 代表任務佇列中的一筆工作（網路下載轉存，或本機檔案轉檔／上傳）。
@@ -140,6 +141,12 @@ type AppSettings struct {
 	AutoUploadDefault     bool   `json:"auto_upload_default"`     // 有帳號時是否預設勾選自動上傳
 	BrowserExecutablePath string `json:"browser_executable_path"` // 自訂 Chrome/Edge/Chromium 執行檔路徑
 	BrowserHeadless       bool   `json:"browser_headless"`        // 瀏覽器上傳模式是否啟用無頭隱藏視窗
+	TranslateProvider     string `json:"translate_provider"`      // 翻譯引擎："google"（免 Key）或 "gemini"
+	TranslateTargetLang   string `json:"translate_target_lang"`   // 預設翻譯目標語系（空字串表示不翻譯）
+	TranslateScope        string `json:"translate_scope"`         // 翻譯範圍："title" / "title_desc" / "all"
+	TranslateKeepOriginal bool   `json:"translate_keep_original"` // 是否於譯文後方附帶保留原文
+	GeminiAPIKey          string `json:"gemini_api_key"`          // Google Gemini API Key（僅使用 Gemini 引擎時需要）
+	GeminiModel           string `json:"gemini_model"`            // Gemini 模型名稱（預設 gemini-2.5-flash）
 }
 
 // BinaryStatus 回報外部依賴工具（FFmpeg / yt-dlp / 瀏覽器）在本機的偵測狀態與版本。

@@ -60,7 +60,8 @@ go test ./... -v
 | `internal/binaries/cmd_windows.go` / `cmd_unix.go` | 跨平台子行程視窗控制 | 透過 Go build tags 條件編譯：Windows 設定 `CREATE_NO_WINDOW` 避免呼叫 `yt-dlp`/`ffmpeg` 時閃出黑框；Linux/macOS 為空實作。 |
 | `internal/downloader/downloader.go` | 多平台影音下載引擎 | 封裝 `yt-dlp` CLI，以自訂 `--progress-template` 與 `--print` 解析百分比、速度、ETA、標題與最終檔案路徑，另開 goroutine 排空 `stderr` 防死鎖，並支援 Cookies 與自動縮圖下載。 |
 | `internal/converter/converter.go` | 影音轉檔與音訊封裝 | 封裝 `ffprobe`（測總時長）與 `ffmpeg`（`-progress pipe:1` 即時回報進度），支援 MP4/MKV/MP3/M4A 轉檔，並可將純音訊自動搭配封面縮圖封裝成 YouTube 可接受的 MP4。 |
-| `internal/queue/queue.go` | 並發任務佇列管線 | 以信號量（`chan struct{}`）限制同時執行任務數（1~6），串聯「網址下載 / 本機轉檔 → 音訊封裝 → YouTube 上傳」全流程，並提供單筆取消、重試、清除已完成項目與 `ExtractURLs` 多連結解析。 |
+| `internal/queue/queue.go` | 並發任務佇列管線 | 以信號量（`chan struct{}`）限制同時執行任務數（1~6），串聯「網址下載 / 本機轉檔 → 音訊封裝 → 自動語文翻譯 → YouTube 上傳」全流程，並提供單筆取消、重試、清除已完成項目與 `ExtractURLs` 多連結解析。 |
+| `internal/translator/translator.go` | 標題／說明／標籤自動翻譯 | 純 Go 標準庫實作（約 +30 KB），支援 **Google 免費翻譯（免 Key）** 與 **Google Gemini AI（結構化 JSON 翻譯）** 雙引擎切換，支援保留原文與失敗自動降級。 |
 | `internal/youtube/accounts.go` | YouTube 多帳號管理 | 讀寫鎖保護 `youtube_accounts.json`，同時管理 API 模式（Token 檔）與瀏覽器模式（獨立 Profile 目錄）的新增、設為預設、修改標籤與移除清理。 |
 | `internal/youtube/api_uploader.go` | 官方 API v3 授權與上傳 | 以一次性 `127.0.0.1` 隨機埠完成 OAuth 2.0 授權並立即關閉（無常駐伺服器）；上傳時自動續期 Token 並以 4MB 分塊續傳（`videos.insert`）即時回報進度。 |
 | `internal/youtube/browser_uploader.go` | 瀏覽器 CDP 登入與上傳 | 使用純 Go `chromedp` 控制本機 Chrome/Edge，透過 `dom.GetDocument(WithPierce)` 與 `deepQuery` 穿透 YouTube Studio 的 Shadow DOM 完成送檔、填寫表單、隱私權與發布。 |

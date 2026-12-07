@@ -69,6 +69,10 @@ func DefaultSettings() models.AppSettings {
 		KeepLocalAfterUpload: true,
 		AutoUploadDefault:    true,
 		BrowserHeadless:      false,
+		TranslateProvider:    "google",
+		TranslateTargetLang:  "",
+		TranslateScope:       "title_desc",
+		GeminiModel:          "gemini-2.5-flash",
 	}
 }
 
@@ -104,6 +108,15 @@ func (m *Manager) loadFromDisk() models.AppSettings {
 	}
 	if s.DefaultCategoryID == "" {
 		s.DefaultCategoryID = "22"
+	}
+	if s.TranslateProvider == "" {
+		s.TranslateProvider = "google"
+	}
+	if s.TranslateScope == "" {
+		s.TranslateScope = "title_desc"
+	}
+	if s.GeminiModel == "" {
+		s.GeminiModel = "gemini-2.5-flash"
 	}
 	return s
 }

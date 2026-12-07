@@ -89,6 +89,7 @@ function syncAutoUploadUI() {
     : "自動上傳至 YouTube：未開啟（點此啟用）";
   $("dl-account").disabled = !checked;
   $("dl-privacy").disabled = !checked;
+  $("dl-translate-lang").disabled = !checked;
   $("dl-tags").disabled = !checked;
   $("dl-desc").disabled = !checked;
 }
@@ -366,6 +367,7 @@ async function loadSettings() {
   $("dl-tags").value = s.default_tags || "";
   $("dl-desc").value = s.default_description || "";
   $("dl-privacy").value = s.default_privacy || "private";
+  $("dl-translate-lang").value = s.translate_target_lang || "";
   $("local-out-dir").value = s.output_dir;
   $("local-privacy").value = s.default_privacy || "private";
   $("acc-secrets-path").value = s.client_secrets_path || "";
@@ -385,6 +387,12 @@ async function loadSettings() {
   $("set-keep-local").checked = !!s.keep_local_after_upload;
   $("set-kids").checked = !!s.default_made_for_kids;
   $("set-headless").checked = !!s.browser_headless;
+  $("set-translate-provider").value = s.translate_provider || "google";
+  $("set-translate-lang").value = s.translate_target_lang || "";
+  $("set-translate-scope").value = s.translate_scope || "title_desc";
+  $("set-gemini-key").value = s.gemini_api_key || "";
+  $("set-gemini-model").value = s.gemini_model || "gemini-2.5-flash";
+  $("set-translate-keep-orig").checked = !!s.translate_keep_original;
 }
 
 // --- Custom Right-Click Context Menu (Cut / Copy / Paste / Select All / Clear) ---
@@ -536,6 +544,7 @@ $("btn-enqueue").onclick = async () => {
       privacy_status: $("dl-privacy").value,
       tags_raw: $("dl-tags").value,
       description: $("dl-desc").value,
+      translate_target_lang: $("dl-translate-lang").value,
     });
     $("url-input").value = "";
     updateUrlCount();
@@ -808,6 +817,27 @@ $("btn-update-ytdlp").onclick = async () => {
   }
 };
 
+$("btn-test-translate").onclick = async () => {
+  const btn = $("btn-test-translate");
+  const provider = $("set-translate-provider").value;
+  const targetLang = $("set-translate-lang").value || "zh-TW";
+  const key = $("set-gemini-key").value.trim();
+  const model = $("set-gemini-model").value.trim() || "gemini-2.5-flash";
+  btn.disabled = true;
+  btn.textContent = "測試中...";
+  try {
+    const sample = targetLang === "en" ? "這是一段測試自動翻譯的影片標題" : "Hello World! This is an automatic video title translation test.";
+    const res = await App().TestTranslate(sample, targetLang, provider, key, model);
+    showToast(`測試成功：${res}`, 5000);
+    appendLog(`[翻譯測試成功] ${res}`);
+  } catch (e) {
+    showToast(`測試失敗：${e}`, 5500);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "測試翻譯";
+  }
+};
+
 $("btn-save-settings").onclick = async () => {
   const next = {
     ...state.settings,
@@ -825,12 +855,19 @@ $("btn-save-settings").onclick = async () => {
     keep_local_after_upload: $("set-keep-local").checked,
     default_made_for_kids: $("set-kids").checked,
     browser_headless: $("set-headless").checked,
+    translate_provider: $("set-translate-provider").value,
+    translate_target_lang: $("set-translate-lang").value,
+    translate_scope: $("set-translate-scope").value,
+    gemini_api_key: $("set-gemini-key").value.trim(),
+    gemini_model: $("set-gemini-model").value.trim() || "gemini-2.5-flash",
+    translate_keep_original: $("set-translate-keep-orig").checked,
   };
   await App().SaveSettings(next);
   state.settings = next;
   if (!$("dl-output-dir").value.trim()) $("dl-output-dir").value = next.output_dir;
   if (!$("dl-tags").value.trim() && next.default_tags) $("dl-tags").value = next.default_tags;
   if (!$("dl-desc").value.trim() && next.default_description) $("dl-desc").value = next.default_description;
+  $("dl-translate-lang").value = next.translate_target_lang || "";
   await refreshStatusBar();
   await checkYtDlpVersion(false);
   showToast("設定已儲存");

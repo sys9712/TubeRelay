@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"github.com/sys9712/TubeRelay/internal/converter"
 	"github.com/sys9712/TubeRelay/internal/downloader"
 	"github.com/sys9712/TubeRelay/internal/models"
+	"github.com/sys9712/TubeRelay/internal/translator"
 	"github.com/sys9712/TubeRelay/internal/youtube"
 )
 
@@ -362,6 +364,56 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 			}
 			tempWrapped = wrapped
 			uploadFile = wrapped
+		}
+
+		// 若使用者啟用自動翻譯，於上傳前翻譯標題、說明與（選配）標籤；翻譯失敗則自動退回原文不中斷上傳
+		if lang := strings.TrimSpace(task.UploadOptions.TranslateTargetLang); lang != "" {
+			m.update(taskID, func(t *models.MediaTask) {
+				t.Status = models.StatusUploading
+				t.Progress = 0
+				t.SpeedText = fmt.Sprintf("翻譯中 (%s)...", lang)
+				t.ETAText = ""
+			})
+			srcTitle := strings.TrimSpace(task.UploadOptions.TitleOverride)
+			if srcTitle == "" {
+				srcTitle = task.Title
+			}
+			srcDesc := strings.TrimSpace(task.UploadOptions.Description)
+			if srcDesc == "" {
+				srcDesc = desc
+			}
+			srcTags := task.UploadOptions.Tags
+			if len(srcTags) == 0 {
+				srcTags = dlTags
+			}
+			translated, usedEngine, trErr := translator.TranslateMetadata(ctx, translator.Metadata{
+				Title:       srcTitle,
+				Description: srcDesc,
+				Tags:        srcTags,
+			}, translator.Config{
+				Provider:     settings.TranslateProvider,
+				TargetLang:   lang,
+				Scope:        settings.TranslateScope,
+				KeepOriginal: settings.TranslateKeepOriginal,
+				GeminiAPIKey: settings.GeminiAPIKey,
+				GeminiModel:  settings.GeminiModel,
+			}, m.log)
+			if trErr != nil {
+				m.log(fmt.Sprintf("[翻譯警告] 翻譯失敗（%v），將自動沿用原文繼續上傳。", trErr))
+			} else {
+				if translated.Title != "" {
+					task.Title = translated.Title
+					task.UploadOptions.TitleOverride = translated.Title
+				}
+				if translated.Description != "" {
+					task.UploadOptions.Description = translated.Description
+				}
+				if len(translated.Tags) > 0 {
+					task.UploadOptions.Tags = translated.Tags
+				}
+				m.update(taskID, func(t *models.MediaTask) { t.Title = task.Title })
+				m.log(fmt.Sprintf("[翻譯完成 (%s → %s)] 標題：%s", usedEngine, lang, task.Title))
+			}
 		}
 
 		m.update(taskID, func(t *models.MediaTask) {
