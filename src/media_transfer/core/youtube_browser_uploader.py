@@ -375,19 +375,70 @@ def upload_video_via_browser(
 
                 if file_input.count() > 0:
                     break
-                create_btn = page.locator("#create-icon, ytcp-button#create-icon").first
+
+                # Dismiss any first-time Studio welcome/intro dialog if shown
+                for dismiss_sel in (
+                    'ytcp-button#dismiss-button',
+                    'button:has-text("繼續")',
+                    'button:has-text("Continue")',
+                ):
+                    try:
+                        d_btn = page.locator(dismiss_sel).first
+                        if d_btn.count() > 0 and d_btn.is_visible():
+                            d_btn.click(timeout=3_000)
+                            time.sleep(0.6)
+                    except Exception:
+                        pass
+
+                # Direct upload icon button (top right arrow icon on Studio dashboard)
+                direct_upload = page.locator(
+                    '#upload-icon, ytcp-icon-button#upload-icon, '
+                    'button[aria-label*="上傳影片"], button[aria-label*="Upload videos"]'
+                ).first
+                if direct_upload.count() > 0 and direct_upload.is_visible():
+                    _log("點擊「上傳影片」圖示...")
+                    direct_upload.click(timeout=10_000)
+                    time.sleep(1.2)
+                    if file_input.count() > 0:
+                        break
+
+                # Create menu button ("建立" / "Create") -> "上傳影片" / "Upload videos"
+                create_btn = page.locator(
+                    '#create-icon, ytcp-button#create-icon, '
+                    'button[aria-label="建立"], button[aria-label="Create"], '
+                    'ytcp-button:has-text("建立"), ytcp-button:has-text("Create")'
+                ).first
                 if create_btn.count() > 0 and create_btn.is_visible():
                     _log("點擊「建立」→「上傳影片」...")
                     create_btn.click(timeout=10_000)
                     time.sleep(0.8)
-                    upload_item = page.locator("#text-item-0, tp-yt-paper-item").first
-                    upload_item.click(timeout=10_000)
-                    time.sleep(1.2)
-                    break
+                    upload_item = page.locator(
+                        'tp-yt-paper-item:has-text("上傳影片"), '
+                        'tp-yt-paper-item:has-text("Upload videos"), '
+                        'tp-yt-paper-item[test-id="upload-beta"], '
+                        '#text-item-0'
+                    ).first
+                    if upload_item.count() > 0:
+                        upload_item.click(timeout=10_000)
+                        time.sleep(1.2)
+                        break
                 time.sleep(0.8)
 
             file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
-            file_input.wait_for(state="attached", timeout=30_000)
+            try:
+                file_input.wait_for(state="attached", timeout=30_000)
+            except Exception as exc:
+                cur_url = page.url or ""
+                cur_title = ""
+                try:
+                    cur_title = page.title() or ""
+                except Exception:
+                    pass
+                raise BrowserUploadError(
+                    f"找不到 YouTube Studio 上傳檔案欄位（目前頁面：{cur_title} | {cur_url}）。\n"
+                    f"若為瀏覽器驗證或版面擋住，建議取消勾選無頭模式觀察畫面，或改用官方 API 模式。\n"
+                    f"原始訊息：{exc}"
+                ) from exc
             _log(f"送出影片檔案：{src.name}")
             file_input.set_input_files(str(src))
             if progress_callback:

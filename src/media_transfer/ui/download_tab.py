@@ -157,9 +157,10 @@ class DownloadTab(QWidget):
         self.url_count_label.setStyleSheet("color: #93c5fd; font-size: 12px;")
         input_layout.addWidget(self.url_count_label)
 
-        # Options row 2: Auto-upload to specified YouTube account
+        # Options row 2: Auto-upload to specified YouTube account (prominent & default checked when account exists)
         opt_row2 = QHBoxLayout()
-        self.auto_upload_check = QCheckBox("下載完成後自動上傳至指定 YouTube 帳號")
+        self.auto_upload_check = QCheckBox("自動上傳至 YouTube（已開啟）")
+        self.auto_upload_check.setObjectName("autoUploadCheck")
         self.auto_upload_check.toggled.connect(self._toggle_upload_controls)
         opt_row2.addWidget(self.auto_upload_check)
 
@@ -184,6 +185,16 @@ class DownloadTab(QWidget):
         opt_row2.addWidget(self.start_btn)
 
         input_layout.addLayout(opt_row2)
+
+        # Options row 3: YouTube Tags input right on main tab
+        opt_row3 = QHBoxLayout()
+        opt_row3.addWidget(QLabel("YouTube 標籤 (Tags)："))
+        self.tags_edit = QLineEdit()
+        self.tags_edit.setPlaceholderText("以逗號分隔多個標籤，例如：動物, 療癒, 備份（支援全形/半形逗號，留空沿用設定預設值）")
+        self.tags_edit.setText(self._settings_provider().default_tags)
+        opt_row3.addWidget(self.tags_edit, stretch=1)
+        input_layout.addLayout(opt_row3)
+
         layout.addWidget(input_group)
 
         # --- Queue table ---
@@ -240,6 +251,8 @@ class DownloadTab(QWidget):
         layout.addWidget(log_group)
 
         self._last_status_by_task_id: dict[str, TaskStatus] = {}
+        self._user_toggled_auto_upload = False
+        self._toggle_upload_controls(self.auto_upload_check.isChecked())
 
     def append_log(self, message: str) -> None:
         self.log_view.appendPlainText(message)
@@ -248,6 +261,8 @@ class DownloadTab(QWidget):
         settings = self._settings_provider()
         if not self.output_dir_edit.text().strip():
             self.output_dir_edit.setText(settings.output_dir)
+        if not self.tags_edit.text().strip() and settings.default_tags:
+            self.tags_edit.setText(settings.default_tags)
 
     def refresh_accounts(self) -> None:
         current_id = self.account_combo.currentData()
@@ -255,6 +270,7 @@ class DownloadTab(QWidget):
         accounts = self._account_manager.list_accounts()
         if not accounts:
             self.account_combo.addItem("（尚未登入任何 YouTube 帳號）", "")
+            self.auto_upload_check.setChecked(False)
             return
         selected_idx = 0
         for idx, acc in enumerate(accounts):
@@ -265,10 +281,18 @@ class DownloadTab(QWidget):
             elif not current_id and acc.is_default:
                 selected_idx = idx
         self.account_combo.setCurrentIndex(selected_idx)
+        if not self._user_toggled_auto_upload and self._settings_provider().auto_upload_default:
+            self.auto_upload_check.setChecked(True)
 
     def _toggle_upload_controls(self, checked: bool) -> None:
+        if self.sender() is self.auto_upload_check:
+            self._user_toggled_auto_upload = True
+        self.auto_upload_check.setText(
+            "✓ 自動上傳至 YouTube：已開啟" if checked else "自動上傳至 YouTube：未開啟（點此啟用）"
+        )
         self.account_combo.setEnabled(checked)
         self.privacy_combo.setEnabled(checked)
+        self.tags_edit.setEnabled(checked)
 
     def _browse_output_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "選擇輸出資料夾", self.output_dir_edit.text())
@@ -302,6 +326,10 @@ class DownloadTab(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "讀取失敗", f"無法讀取檔案：{exc}")
 
+    def _parse_tags(self) -> list[str]:
+        raw = self.tags_edit.text().strip() or self._settings_provider().default_tags
+        return [t.strip() for t in re.split(r"[,，]", raw) if t.strip()]
+
     def _enqueue_urls(self) -> None:
         urls = extract_urls(self.url_input.toPlainText())
         if not urls:
@@ -323,14 +351,14 @@ class DownloadTab(QWidget):
             return
 
         settings = self._settings_provider()
-        default_tags = [t.strip() for t in settings.default_tags.split(",") if t.strip()]
+        tags = self._parse_tags()
 
         for url in urls:
             upload_opts = UploadOptions(
                 enabled=auto_upload,
                 account_id=account_id,
                 description=settings.default_description,
-                tags=default_tags,
+                tags=tags,
                 privacy_status=PrivacyStatus(self.privacy_combo.currentData()),
                 category_id=settings.default_category_id,
                 made_for_kids=settings.default_made_for_kids,
@@ -370,13 +398,13 @@ class DownloadTab(QWidget):
             return
 
         settings = self._settings_provider()
-        default_tags = [t.strip() for t in settings.default_tags.split(",") if t.strip()]
+        tags = self._parse_tags()
         upload_opts = UploadOptions(
             enabled=True,
             account_id=account_id,
             title_override=old_task.title,
             description=settings.default_description,
-            tags=default_tags,
+            tags=tags,
             privacy_status=PrivacyStatus(self.privacy_combo.currentData()),
             category_id=settings.default_category_id,
             made_for_kids=settings.default_made_for_kids,

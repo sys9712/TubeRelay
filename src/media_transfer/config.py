@@ -25,6 +25,7 @@ class AppSettings:
     default_description: str = ""
     default_made_for_kids: bool = False
     keep_local_after_upload: bool = True
+    auto_upload_default: bool = True
     browser_executable_path: str = ""
     browser_headless: bool = False
 

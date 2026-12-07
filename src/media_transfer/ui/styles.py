@@ -161,6 +161,39 @@ QProgressBar::chunk {
 QCheckBox {
     spacing: 8px;
     color: #e2e8f0;
+    font-weight: 500;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: 2px solid #475569;
+    background-color: #0b1220;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #60a5fa;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #10b981;
+    border-color: #34d399;
+}
+
+QCheckBox#autoUploadCheck {
+    background-color: #0f2942;
+    border: 1px solid #38bdf8;
+    border-radius: 6px;
+    padding: 5px 12px;
+    color: #e0f2fe;
+    font-weight: 700;
+}
+
+QCheckBox#autoUploadCheck:checked {
+    background-color: #064e3b;
+    border: 1px solid #34d399;
+    color: #ecfdf5;
 }
 
 QStatusBar {
