@@ -129,6 +129,15 @@ type BinaryStatus struct {
 	FFmpegFound  bool   `json:"ffmpeg_found"`
 	YtDlpPath    string `json:"yt_dlp_path"`
 	YtDlpFound   bool   `json:"yt_dlp_found"`
+	YtDlpVersion string `json:"yt_dlp_version"`
 	BrowserPath  string `json:"browser_path"`
 	BrowserFound bool   `json:"browser_found"`
+}
+
+type YtDlpVersionInfo struct {
+	InstalledPath  string `json:"installed_path"`
+	CurrentVersion string `json:"current_version"`
+	LatestVersion  string `json:"latest_version"`
+	HasUpdate      bool   `json:"has_update"`
+	StatusText     string `json:"status_text"`
 }

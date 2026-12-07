@@ -90,14 +90,75 @@ func (a *App) GetBinaryStatus() models.BinaryStatus {
 	ff := binaries.FindBinary("ffmpeg", s.FFmpegPath, a.cfg.BinDir)
 	yt := binaries.FindBinary("yt-dlp", s.YtDlpPath, a.cfg.BinDir)
 	br := binaries.FindBrowser(s.BrowserExecutablePath)
+	ytVer := ""
+	if yt != "" {
+		ctx := a.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ytVer = binaries.GetYtDlpVersion(ctx, s.YtDlpPath, a.cfg.BinDir)
+	}
 	return models.BinaryStatus{
 		FFmpegPath:   ff,
 		FFmpegFound:  ff != "",
 		YtDlpPath:    yt,
 		YtDlpFound:   yt != "",
+		YtDlpVersion: ytVer,
 		BrowserPath:  br,
 		BrowserFound: br != "",
 	}
+}
+
+func (a *App) CheckYtDlpVersion() models.YtDlpVersionInfo {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s := a.cfg.Get()
+	installed := binaries.FindBinary("yt-dlp", s.YtDlpPath, a.cfg.BinDir)
+	curVer := binaries.GetYtDlpVersion(ctx, s.YtDlpPath, a.cfg.BinDir)
+	latestVer, err := binaries.FetchLatestYtDlpTag(ctx)
+
+	info := models.YtDlpVersionInfo{
+		InstalledPath:  installed,
+		CurrentVersion: curVer,
+		LatestVersion:  latestVer,
+	}
+
+	switch {
+	case err != nil && curVer == "":
+		info.StatusText = fmt.Sprintf("尚未安裝 yt-dlp（無法連線檢查新版：%v）", err)
+	case err != nil:
+		info.StatusText = fmt.Sprintf("目前版本：%s（檢查新版失敗：%v）", curVer, err)
+	case curVer == "":
+		info.HasUpdate = true
+		info.StatusText = fmt.Sprintf("尚未安裝（官方最新版：%s，可點右方一鍵下載）", latestVer)
+	case strings.TrimPrefix(curVer, "v") != strings.TrimPrefix(latestVer, "v"):
+		info.HasUpdate = true
+		info.StatusText = fmt.Sprintf("目前版本：%s → 有新版可用：%s", curVer, latestVer)
+	default:
+		info.HasUpdate = false
+		info.StatusText = fmt.Sprintf("目前版本：%s（已是最新版本）", curVer)
+	}
+	return info
+}
+
+func (a *App) GetClipboardText() string {
+	if a.ctx == nil {
+		return ""
+	}
+	txt, err := wailsRuntime.ClipboardGetText(a.ctx)
+	if err != nil {
+		return ""
+	}
+	return txt
+}
+
+func (a *App) SetClipboardText(text string) error {
+	if a.ctx == nil {
+		return nil
+	}
+	return wailsRuntime.ClipboardSetText(a.ctx, text)
 }
 
 func (a *App) UpdateYtDlp() (string, error) {

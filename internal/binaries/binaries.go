@@ -2,6 +2,7 @@ package binaries
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -179,4 +180,53 @@ func DownloadLatestYtDlp(ctx context.Context, appBinDir string, logFn func(strin
 		logFn("yt-dlp 引擎已更新完成：" + dest)
 	}
 	return dest, nil
+}
+
+// GetYtDlpVersion returns the local yt-dlp version string (e.g. "2026.11.23") or "" if unavailable.
+func GetYtDlpVersion(ctx context.Context, configuredPath, appBinDir string) string {
+	bin := FindBinary("yt-dlp", configuredPath, appBinDir)
+	if bin == "" {
+		return ""
+	}
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(c, bin, "--version")
+	HideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// FetchLatestYtDlpTag queries GitHub Releases API for the latest official yt-dlp release tag.
+func FetchLatestYtDlpTag(ctx context.Context) (string, error) {
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(c, http.MethodGet, "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "TubeRelay")
+
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		TagName string `json:"tag_name"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.TagName), nil
 }

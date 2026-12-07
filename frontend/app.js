@@ -268,18 +268,42 @@ function renderQueue() {
 async function refreshBinaryStatus() {
   const st = await App().GetBinaryStatus();
   const box = $("bin-status-box");
+  const ytLabel = st.yt_dlp_found
+    ? `就緒${st.yt_dlp_version ? " (" + st.yt_dlp_version + ")" : ""}`
+    : "未安裝（下載時自動取得）";
   box.innerHTML = `
-    <span class="pill ${st.yt_dlp_found ? "ok" : "warn"}">yt-dlp：${st.yt_dlp_found ? "就緒" : "未安裝（下載時自動取得）"}</span>
+    <span class="pill ${st.yt_dlp_found ? "ok" : "warn"}">yt-dlp：${escapeHtml(ytLabel)}</span>
     <span class="pill ${st.ffmpeg_found ? "ok" : "warn"}">FFmpeg：${st.ffmpeg_found ? "就緒" : "未偵測"}</span>
     <span class="pill ${st.browser_found ? "ok" : "warn"}">Chrome/Edge：${st.browser_found ? "就緒" : "未偵測"}</span>
   `;
   return st;
 }
 
+async function checkYtDlpVersion(showToastOnResult = false) {
+  const note = $("ytdlp-version-status");
+  const btn = $("btn-check-ytdlp");
+  note.className = "version-note";
+  note.textContent = "正在檢查 yt-dlp 版本與官方最新版...";
+  btn.disabled = true;
+  try {
+    const info = await App().CheckYtDlpVersion();
+    note.textContent = info.status_text || "無法取得版本資訊";
+    note.className = `version-note ${info.has_update ? "update" : "ok"}`;
+    if (showToastOnResult) {
+      showToast(info.status_text, 4000);
+    }
+  } catch (e) {
+    note.textContent = `檢查失敗：${e}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function refreshStatusBar() {
   const st = await refreshBinaryStatus();
+  const ytVerText = st.yt_dlp_found ? (st.yt_dlp_version || "就緒") : "待下載";
   $("statusbar").textContent =
-    `Go + Wails 純單機模式（免架設伺服器）  |  yt-dlp: ${st.yt_dlp_found ? "就緒" : "待下載"}  |  FFmpeg: ${st.ffmpeg_found ? "就緒" : "未偵測"}  |  已綁定 YouTube 帳號：${state.accounts.length} 個`;
+    `Go + Wails 純單機模式（免架設伺服器）  |  yt-dlp: ${ytVerText}  |  FFmpeg: ${st.ffmpeg_found ? "就緒" : "未偵測"}  |  已綁定 YouTube 帳號：${state.accounts.length} 個`;
 }
 
 async function loadSettings() {
@@ -309,6 +333,113 @@ async function loadSettings() {
   $("set-headless").checked = !!s.browser_headless;
 }
 
+// --- Custom Right-Click Context Menu (Cut / Copy / Paste / Select All / Clear) ---
+let ctxTarget = null;
+
+function hideContextMenu() {
+  $("ctx-menu").classList.add("hidden");
+  ctxTarget = null;
+}
+
+document.addEventListener("contextmenu", (e) => {
+  const el = e.target.closest("input, textarea, pre");
+  if (!el) {
+    hideContextMenu();
+    return;
+  }
+  e.preventDefault();
+  ctxTarget = el;
+
+  const isInput = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+  const isEditable = isInput && !el.readOnly && !el.disabled;
+  const hasSel = isInput
+    ? (el.selectionStart !== el.selectionEnd)
+    : !!window.getSelection()?.toString();
+
+  const menu = $("ctx-menu");
+  menu.querySelector('[data-action="cut"]').disabled = !(isEditable && hasSel);
+  menu.querySelector('[data-action="copy"]').disabled = !hasSel && !isInput;
+  menu.querySelector('[data-action="paste"]').disabled = !isEditable;
+  menu.querySelector('[data-action="clear"]').disabled = !isEditable;
+
+  menu.classList.remove("hidden");
+  const mw = menu.offsetWidth || 160;
+  const mh = menu.offsetHeight || 170;
+  const x = Math.min(e.clientX, window.innerWidth - mw - 8);
+  const y = Math.min(e.clientY, window.innerHeight - mh - 8);
+  menu.style.left = `${Math.max(4, x)}px`;
+  menu.style.top = `${Math.max(4, y)}px`;
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#ctx-menu")) hideContextMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideContextMenu();
+});
+
+$("ctx-menu").addEventListener("click", async (e) => {
+  const item = e.target.closest(".ctx-item");
+  if (!item || item.disabled || !ctxTarget) return;
+  const action = item.dataset.action;
+  const el = ctxTarget;
+  const isInput = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+  hideContextMenu();
+
+  if (action === "selectAll") {
+    el.focus();
+    if (isInput) {
+      el.select();
+    } else {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    return;
+  }
+
+  if (action === "clear" && isInput && !el.readOnly) {
+    el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.focus();
+    return;
+  }
+
+  if (action === "copy" || action === "cut") {
+    let selected = "";
+    if (isInput) {
+      const s = el.selectionStart ?? 0;
+      const en = el.selectionEnd ?? 0;
+      selected = s !== en ? el.value.slice(s, en) : el.value;
+      if (action === "cut" && !el.readOnly && s !== en) {
+        el.value = el.value.slice(0, s) + el.value.slice(en);
+        el.selectionStart = el.selectionEnd = s;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } else {
+      selected = window.getSelection()?.toString() || "";
+    }
+    if (selected) {
+      await App().SetClipboardText(selected);
+    }
+    return;
+  }
+
+  if (action === "paste" && isInput && !el.readOnly) {
+    const txt = await App().GetClipboardText();
+    if (txt) {
+      const s = el.selectionStart ?? el.value.length;
+      const en = el.selectionEnd ?? el.value.length;
+      el.value = el.value.slice(0, s) + txt + el.value.slice(en);
+      el.selectionStart = el.selectionEnd = s + txt.length;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.focus();
+    }
+  }
+});
+
 // --- Button Handlers ---
 $("btn-pick-out").onclick = async () => {
   const dir = await App().SelectFolder("選擇輸出資料夾");
@@ -316,15 +447,13 @@ $("btn-pick-out").onclick = async () => {
 };
 
 $("btn-paste").onclick = async () => {
-  try {
-    const txt = (await navigator.clipboard.readText()).trim();
-    if (txt) {
-      const cur = $("url-input").value.trim();
-      $("url-input").value = cur ? `${cur}\n${txt}` : txt;
-      updateUrlCount();
-    }
-  } catch {
-    showToast("無法讀取剪貼簿，請直接按 Ctrl+V 貼上");
+  const txt = (await App().GetClipboardText()).trim();
+  if (txt) {
+    const cur = $("url-input").value.trim();
+    $("url-input").value = cur ? `${cur}\n${txt}` : txt;
+    updateUrlCount();
+  } else {
+    showToast("剪貼簿目前沒有文字內容");
   }
 };
 
@@ -421,6 +550,12 @@ $("btn-pick-secrets").onclick = async () => {
     showToast("已匯入 client_secrets.json");
   }
 };
+$("btn-clear-secrets").onclick = async () => {
+  $("acc-secrets-path").value = "";
+  state.settings.client_secrets_path = "";
+  await App().SaveSettings(state.settings);
+  showToast("已清除憑證檔路徑");
+};
 
 async function runLogin(mode, existingId = "") {
   const label = existingId ? "" : (prompt("輸入方便辨識的備註標籤（選填，例如：主頻道、備份帳）：", "") || "");
@@ -477,32 +612,44 @@ $("btn-set-out").onclick = async () => {
   const d = await App().SelectFolder("選擇預設輸出資料夾");
   if (d) $("set-output-dir").value = d;
 };
+$("btn-pick-ytdlp").onclick = async () => {
+  const f = await App().SelectAnyFile("選擇 yt-dlp 執行檔");
+  if (f) $("set-ytdlp").value = f;
+};
+$("btn-clear-ytdlp").onclick = () => ($("set-ytdlp").value = "");
 $("btn-pick-ffmpeg").onclick = async () => {
   const f = await App().SelectAnyFile("選擇 ffmpeg 執行檔");
   if (f) $("set-ffmpeg").value = f;
 };
+$("btn-clear-ffmpeg").onclick = () => ($("set-ffmpeg").value = "");
 $("btn-pick-cookies").onclick = async () => {
   const f = await App().SelectAnyFile("選擇 cookies.txt");
   if (f) $("set-cookies-file").value = f;
 };
+$("btn-clear-cookies").onclick = () => ($("set-cookies-file").value = "");
 $("btn-pick-browser").onclick = async () => {
   const f = await App().SelectAnyFile("選擇 Chrome / Edge / Chromium 執行檔");
   if (f) $("set-browser-exe").value = f;
 };
+$("btn-clear-browser").onclick = () => ($("set-browser-exe").value = "");
+
+$("btn-check-ytdlp").onclick = () => checkYtDlpVersion(true);
+
 $("btn-update-ytdlp").onclick = async () => {
   const btn = $("btn-update-ytdlp");
   btn.disabled = true;
-  btn.textContent = "下載更新中...";
+  btn.textContent = "下載中...";
   try {
     const p = await App().UpdateYtDlp();
-    showToast(`yt-dlp 已更新完成！`);
+    showToast("yt-dlp 已更新至最新版本！");
     appendLog(`yt-dlp 更新完成：${p}`);
     await refreshStatusBar();
+    await checkYtDlpVersion(false);
   } catch (e) {
     showToast(String(e), 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = "一鍵下載 / 更新 yt-dlp";
+    btn.textContent = "下載 / 更新";
   }
 };
 
@@ -529,6 +676,7 @@ $("btn-save-settings").onclick = async () => {
   if (!$("dl-output-dir").value.trim()) $("dl-output-dir").value = next.output_dir;
   if (!$("dl-tags").value.trim() && next.default_tags) $("dl-tags").value = next.default_tags;
   await refreshStatusBar();
+  await checkYtDlpVersion(false);
   showToast("設定已儲存");
 };
 
@@ -540,6 +688,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   (existingTasks || []).forEach(upsertTask);
   await refreshStatusBar();
   syncAutoUploadUI();
+  checkYtDlpVersion(false);
 
   if (Runtime()) {
     Runtime().EventsOn("task:updated", (t) => upsertTask(t));
