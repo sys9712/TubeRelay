@@ -459,27 +459,33 @@ func uploadViaBrowserCDP(
 		kidsName = "VIDEO_MADE_FOR_KIDS_MFK"
 	}
 
-	// Fill title, description, and Made for Kids via Shadow-DOM deepQuery
+	// Fill title, description, and Made for Kids via native contenteditable commands + Shadow DOM
 	_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 		%s
 		const titleEl = deepQuery(document, %q);
 		if (titleEl) {
 			titleEl.focus();
-			titleEl.textContent = %q;
-			titleEl.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
-			titleEl.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+			document.execCommand('selectAll', false, null);
+			document.execCommand('insertText', false, %q);
 		}
 		if (%q !== "") {
 			const descEl = deepQuery(document, '#description-textarea #textbox[contenteditable="true"]');
 			if (descEl) {
 				descEl.focus();
-				descEl.textContent = %q;
-				descEl.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+				document.execCommand('selectAll', false, null);
+				document.execCommand('insertText', false, %q);
 			}
 		}
 		const kidsBtn = deepQuery(document, 'tp-yt-paper-radio-button[name="%s"]');
-		if (kidsBtn) kidsBtn.click();
+		if (kidsBtn) {
+			kidsBtn.scrollIntoView({block: 'center'});
+			const rc = (kidsBtn.shadowRoot && kidsBtn.shadowRoot.querySelector('#radioContainer')) || kidsBtn;
+			rc.click();
+			if (kidsBtn.getAttribute('aria-checked') !== 'true') kidsBtn.click();
+		}
 	})()`, deepQueryJS, titleSel, title, desc, desc, kidsName), nil))
+
+	time.Sleep(1200 * time.Millisecond)
 
 	// Fill Tags if provided
 	if len(opts.Tags) > 0 {
@@ -487,19 +493,21 @@ func uploadViaBrowserCDP(
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 			%s
 			const toggle = deepQuery(document, '#toggle-button');
-			if (toggle) toggle.click();
+			if (toggle) { toggle.scrollIntoView({block: 'center'}); toggle.click(); }
 		})()`, deepQueryJS), nil))
-		time.Sleep(600 * time.Millisecond)
+		time.Sleep(700 * time.Millisecond)
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 			%s
 			const tagInput = deepQuery(document, '#tags-container input#text-input, ytcp-free-text-chip-bar input#text-input');
 			if (tagInput) {
+				tagInput.scrollIntoView({block: 'center'});
 				tagInput.focus();
 				tagInput.value = %q;
 				tagInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
 				tagInput.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true}));
 			}
 		})()`, deepQueryJS, joinedTags), nil))
+		time.Sleep(500 * time.Millisecond)
 	}
 
 	// Click Next x3 to reach Visibility (bounded 15s wait per step)
@@ -514,9 +522,12 @@ func uploadViaBrowserCDP(
 			_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 				%s
 				const btn = deepQuery(document, '#next-button');
-				if (btn && !btn.disabled && btn.offsetParent !== null) {
-					btn.click();
-					return true;
+				if (btn) {
+					const inner = (btn.shadowRoot && btn.shadowRoot.querySelector('button')) || btn.querySelector('button') || btn;
+					if (!btn.disabled && !inner.disabled && inner.offsetParent !== null) {
+						inner.click();
+						return true;
+					}
 				}
 				return false;
 			})()`, deepQueryJS), &ok))
@@ -530,10 +541,10 @@ func uploadViaBrowserCDP(
 			logf(fmt.Sprintf("第 %d 次「繼續」按鈕未找到，嘗試直接檢查瀏覽權限頁...", step))
 			break
 		}
-		time.Sleep(900 * time.Millisecond)
+		time.Sleep(1100 * time.Millisecond)
 	}
 
-	// Select visibility (PRIVATE / UNLISTED / PUBLIC) with 20s wait
+	// Select visibility (PRIVATE / UNLISTED / PUBLIC) with 20s wait and aria-checked verification
 	privSelected := false
 	privDeadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(privDeadline) {
@@ -542,8 +553,11 @@ func uploadViaBrowserCDP(
 			%s
 			const btn = deepQuery(document, 'tp-yt-paper-radio-button[name="%s"]');
 			if (btn && btn.offsetParent !== null) {
-				btn.click();
-				return true;
+				btn.scrollIntoView({block: 'center'});
+				const rc = (btn.shadowRoot && btn.shadowRoot.querySelector('#radioContainer')) || btn;
+				rc.click();
+				if (btn.getAttribute('aria-checked') !== 'true') btn.click();
+				return btn.getAttribute('aria-checked') === 'true' || btn.hasAttribute('checked');
 			}
 			return false;
 		})()`, deepQueryJS, privVal), &ok))
@@ -551,7 +565,7 @@ func uploadViaBrowserCDP(
 			privSelected = true
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 	}
 	if !privSelected {
 		return "", "", "", fmt.Errorf("找不到隱私權選項 (%s)", privVal)
