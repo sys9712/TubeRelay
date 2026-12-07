@@ -1,3 +1,12 @@
+// 檔案用途：官方 YouTube Data API v3 授權登入（OAuth 2.0）與分塊續傳上傳模組。
+// 運作方式：
+//   1. 授權流程（AuthorizeAPIAccount）：於 `127.0.0.1` 隨機可用埠開啟一次性臨時回呼監聽器，
+//      開啟系統預設瀏覽器導向 Google OAuth 同意畫面，收到授權碼（code）換取 Access/Refresh Token
+//      後立即關閉監聽器（完全無常駐伺服器），並呼叫 `channels.list(mine=true)` 取得頻道名稱。
+//   2. 上傳流程（uploadViaOfficialAPI）：自動檢查並續期過期的 Access Token，使用自訂
+//      `progressReader` 包裝影片檔案流，以 4MB 分塊（Resumable Upload）呼叫 `videos.insert`，
+//      實時回報上傳百分比。
+// 相關資訊（2026 官方政策）：免費專案每日擁有 100 支影片的獨立上傳配額，且免人工審核即可設為公開/不公開。
 package youtube
 
 import (
@@ -23,11 +32,13 @@ import (
 	"github.com/sys9712/TubeRelay/internal/models"
 )
 
+// youtubeScopes 請求最小必要權限：上傳影片（youtube.upload）與讀取頻道名稱（youtube.readonly）。
 var youtubeScopes = []string{
 	yt.YoutubeUploadScope,
 	yt.YoutubeReadonlyScope,
 }
 
+// openURLInBrowser 依作業系統開啟預設瀏覽器前往指定 OAuth 授權網址。
 func openURLInBrowser(u string) {
 	switch runtime.GOOS {
 	case "windows":
@@ -39,6 +50,7 @@ func openURLInBrowser(u string) {
 	}
 }
 
+// loadOAuthConfig 讀取使用者從 Google Cloud Console 下載的桌面應用程式憑證 client_secrets.json。
 func loadOAuthConfig(clientSecretsPath string) (*oauth2.Config, error) {
 	if strings.TrimSpace(clientSecretsPath) == "" {
 		return nil, fmt.Errorf("尚未匯入 Google OAuth client_secrets.json 憑證檔")
@@ -54,7 +66,8 @@ func loadOAuthConfig(clientSecretsPath string) (*oauth2.Config, error) {
 	return cfg, nil
 }
 
-// AuthorizeAPIAccount runs a one-time local loopback OAuth 2.0 handshake (no persistent server).
+// AuthorizeAPIAccount 執行一次性本機 Loopback OAuth 2.0 授權握手（無常駐伺服器），
+// 取得 Refresh Token 並寫入 `~/.config/TubeRelay/tokens/<AccountID>.json`。
 func (m *AccountManager) AuthorizeAPIAccount(
 	ctx context.Context,
 	clientSecretsPath, customLabel, existingAccountID string,
@@ -64,6 +77,7 @@ func (m *AccountManager) AuthorizeAPIAccount(
 		return models.YouTubeAccount{}, err
 	}
 
+	// 監聽 127.0.0.1:0 由作業系統分配隨機空閒埠，避免固定埠衝突
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return models.YouTubeAccount{}, fmt.Errorf("無法開啟本機 OAuth 回呼埠：%w", err)
@@ -110,6 +124,7 @@ func (m *AccountManager) AuthorizeAPIAccount(
 		_ = srv.Shutdown(shutCtx)
 	}()
 
+	// 使用 AccessTypeOffline + prompt=select_account consent 確保一定取得 Refresh Token 且可切換多帳號
 	authURL := oauthCfg.AuthCodeURL(
 		state,
 		oauth2.AccessTypeOffline,
@@ -170,6 +185,7 @@ func (m *AccountManager) AuthorizeAPIAccount(
 	return m.upsertAccount(target)
 }
 
+// fetchChannelInfo 呼叫 YouTube API `channels.list(mine=true)` 取得授權帳號的頻道 ID 與名稱。
 func fetchChannelInfo(ctx context.Context, ts oauth2.TokenSource) (string, string) {
 	svc, err := yt.NewService(ctx, option.WithTokenSource(ts))
 	if err != nil {
@@ -182,6 +198,7 @@ func fetchChannelInfo(ctx context.Context, ts oauth2.TokenSource) (string, strin
 	return resp.Items[0].Id, resp.Items[0].Snippet.Title
 }
 
+// progressReader 包裝 io.Reader，在每次讀取影片位元組時即時計算並回報上傳進度（上限 99.5% 保留給伺服器回應）。
 type progressReader struct {
 	r          io.Reader
 	total      int64
@@ -189,6 +206,7 @@ type progressReader struct {
 	onProgress func(float64)
 }
 
+// Read 實作 io.Reader 介面，累計已送出位元組數並觸發 onProgress。
 func (pr *progressReader) Read(p []byte) (int, error) {
 	n, err := pr.r.Read(p)
 	pr.read += int64(n)
@@ -202,6 +220,8 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// uploadViaOfficialAPI 透過官方 YouTube Data API v3 (`videos.insert`) 以 4MB 分塊上傳影片，
+// 自動處理 Access Token 續期與回寫，完成後回傳 (videoID, watchURL, finalTitle, error)。
 func uploadViaOfficialAPI(
 	ctx context.Context,
 	mgr *AccountManager,
@@ -230,6 +250,7 @@ func uploadViaOfficialAPI(
 	if err != nil {
 		return "", "", "", fmt.Errorf("OAuth Token 續期失敗，請重新登入：%w", err)
 	}
+	// 若 Token 已自動更新，回存至本機避免下次重複續期
 	if newTok.AccessToken != tok.AccessToken {
 		if b, e := json.MarshalIndent(newTok, "", "  "); e == nil {
 			_ = os.WriteFile(mgr.TokenPath(acc), b, 0o600)
@@ -258,6 +279,7 @@ func uploadViaOfficialAPI(
 	if title == "" {
 		title = strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
 	}
+	// YouTube 標題上限為 100 個字元（以 Unicode rune 計算避免截斷中文字）
 	if len([]rune(title)) > 100 {
 		title = string([]rune(title)[:100])
 	}

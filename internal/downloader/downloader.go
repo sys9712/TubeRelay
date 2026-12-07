@@ -1,3 +1,10 @@
+// 檔案用途：多平台影音下載核心模組（封裝 yt-dlp CLI 呼叫與即時進度解析）。
+// 運作方式：
+//   1. 執行前自動檢查 yt-dlp 與 FFmpeg 是否存在，若缺少則自動下載安裝至應用專屬 bin 目錄。
+//   2. 組合 yt-dlp 參數：透過自訂 `--progress-template`（前綴 `__TR_PROG__|`）與 `--print`
+//      （`__TR_TITLE__`、`__TR_FILE__`）精準擷取標題、下載百分比、速度、ETA 與最終檔案路徑。
+//   3. 同時開啟獨立 goroutine 持續讀取 stderr，避免大量警告/錯誤輸出塞爆作業系統 Pipe 緩衝區。
+//   4. 支援以 Cookies 檔或瀏覽器 Cookies 下載會員/年齡限制影片，並於需要音訊封裝時自動抓縮圖。
 package downloader
 
 import (
@@ -16,37 +23,43 @@ import (
 )
 
 var (
+	// reProgress 解析自訂 yt-dlp 進度樣板：`__TR_PROG__|百分比|速度|ETA|目前分片|總分片`
 	reProgress = regexp.MustCompile(`^__TR_PROG__\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)$`)
-	rePct      = regexp.MustCompile(`(\d+(?:\.\d+)?)%`)
+	// rePct 從進度字串（如 "45.2%"）抽取數值部分
+	rePct = regexp.MustCompile(`(\d+(?:\.\d+)?)%`)
 )
 
+// Result 封裝單一連結下載完成後的結果資訊。
 type Result struct {
-	Title         string
-	FilePath      string
-	ThumbnailPath string
-	Description   string
+	Title         string // 影片原始標題（用於後續上傳 YouTube）
+	FilePath      string // 下載並合併完成後的本機檔案絕對路徑
+	ThumbnailPath string // 若有啟用 WriteThumbnail，對應的縮圖檔案路徑
+	Description   string // 影片說明（保留欄位）
 }
 
+// Options 定義呼叫 Download 所需的下載參數與進度/日誌回呼。
 type Options struct {
-	URL            string
-	OutputDir      string
-	Format         models.OutputFormat
-	FFmpegPath     string
-	YtDlpPath      string
-	AppBinDir      string
-	CookiesBrowser string
-	CookiesFile    string
-	WriteThumbnail bool
-	OnProgress     func(percent float64, speed, eta, phase string)
-	OnLog          func(string)
+	URL            string                                               // 來源影音網址
+	OutputDir      string                                               // 儲存目標資料夾
+	Format         models.OutputFormat                                  // 指定畫質或純音訊格式
+	FFmpegPath     string                                               // 手動指定的 FFmpeg 路徑（可留空）
+	YtDlpPath      string                                               // 手動指定的 yt-dlp 路徑（可留空）
+	AppBinDir      string                                               // 應用專屬外部工具目錄
+	CookiesBrowser string                                               // 讀取 Cookies 的瀏覽器名稱（chrome/edge/firefox 等）
+	CookiesFile    string                                               // Netscape 格式 cookies.txt 檔案路徑
+	WriteThumbnail bool                                                 // 是否同步下載封面縮圖（音訊轉 MP4 上傳時使用）
+	OnProgress     func(percent float64, speed, eta, phase string)      // 即時進度回呼
+	OnLog          func(string)                                         // 即時日誌回呼
 }
 
+// BuildArgs 依據 Options 與偵測到的 FFmpeg 路徑，組合完整的 yt-dlp 命令列參數。
 func BuildArgs(o Options, ffmpegBin string) []string {
+	// 限制檔名標題最長 120 bytes 並加上影片 ID，避免檔名過長或重複覆蓋
 	outTmpl := filepath.Join(o.OutputDir, "%(title).120B [%(id)s].%(ext)s")
 	args := []string{
 		"--no-playlist",
 		"--newline",
-		"--windows-filenames",
+		"--windows-filenames", // 過濾跨平台非法檔名字元
 		"--concurrent-fragments", "4",
 		"--retries", "3",
 		"--fragment-retries", "3",
@@ -60,6 +73,7 @@ func BuildArgs(o Options, ffmpegBin string) []string {
 	if ffmpegBin != "" {
 		args = append(args, "--ffmpeg-location", filepath.Dir(ffmpegBin))
 	}
+	// 若系統沒有 deno 但有 node，主動指定 node 作為 yt-dlp EJS 解析器
 	if _, err := exec.LookPath("deno"); err != nil {
 		if nodePath, err2 := exec.LookPath("node"); err2 == nil {
 			args = append(args, "--js-runtimes", "node:"+nodePath)
@@ -95,7 +109,9 @@ func BuildArgs(o Options, ffmpegBin string) []string {
 	return args
 }
 
+// Download 執行完整的單一網址下載流程，期間持續透過 OnProgress/OnLog 回報進度，並支援 ctx 取消中斷。
 func Download(ctx context.Context, o Options) (*Result, error) {
+	// 防呆：若目標資料夾路徑剛好與本機檔案（如主程式執行檔）同名，自動切換至 `_Downloads`
 	if st, err := os.Stat(o.OutputDir); err == nil && !st.IsDir() {
 		fallback := o.OutputDir + "_Downloads"
 		if o.OnLog != nil {
@@ -161,7 +177,7 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 		lastErr   string
 	)
 
-	// Drain stderr concurrently so yt-dlp never blocks on pipe buffer
+	// 另開 goroutine 非同步排空 stderr，防止 Pipe 緩衝區寫滿導致 yt-dlp 死鎖
 	stderrDone := make(chan struct{})
 	go func() {
 		defer close(stderrDone)
@@ -255,6 +271,7 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 	}, nil
 }
 
+// cleanNA 過濾 yt-dlp 尚未估算出的 "NA" / "N/A" / "Unknown" 佔位字串。
 func cleanNA(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" || s == "NA" || s == "N/A" || s == "Unknown" {
@@ -263,6 +280,7 @@ func cleanNA(s string) string {
 	return s
 }
 
+// parsePercent 優先解析百分比字串；若 HLS/DASH 串流無百分比則改用「目前分片 / 總分片」換算，上限保留 99% 留給後處理。
 func parsePercent(pctStr, fragIdx, fragCnt string) float64 {
 	if m := rePct.FindStringSubmatch(pctStr); m != nil {
 		if v, err := strconv.ParseFloat(m[1], 64); err == nil {

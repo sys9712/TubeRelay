@@ -1,3 +1,7 @@
+// 檔案用途：YouTube 上傳統一分派層（Facade）。
+// 運作方式：依據目標帳號的 `AuthMode` 自動分派至對應的上傳引擎：
+//   - `"api"` → 呼叫 `uploadViaOfficialAPI`（官方 YouTube Data API v3，最穩定且支援純背景上傳）
+//   - `"browser"` → 呼叫 `uploadViaBrowserCDP`（本機 Chromium CDP 自動操作 YouTube Studio）
 package youtube
 
 import (
@@ -7,13 +11,14 @@ import (
 	"github.com/sys9712/TubeRelay/internal/models"
 )
 
+// UploadResult 封裝影片上傳成功後的 YouTube 影片資訊。
 type UploadResult struct {
-	VideoID string
-	URL     string
-	Title   string
+	VideoID string // 11 碼 YouTube 影片 ID
+	URL     string // 完整觀看網址（https://www.youtube.com/watch?v=...）
+	Title   string // 最終套用的影片標題
 }
 
-// UploadVideo dispatches to either Official YouTube Data API v3 or Browser Studio CDP uploader.
+// UploadVideo 查找目標帳號（若未指定則取預設帳號），並依其認證模式執行官方 API 或瀏覽器 CDP 上傳。
 func UploadVideo(
 	ctx context.Context,
 	mgr *AccountManager,

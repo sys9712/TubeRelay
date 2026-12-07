@@ -1,3 +1,13 @@
+// 檔案用途：原生 Chrome DevTools Protocol（chromedp）YouTube Studio 登入與自動上傳模組。
+// 運作方式：
+//   - 完全不依賴 Playwright 或 Node.js，直接透過 Go `chromedp` 控制使用者本機 Chrome / Edge / Chromium。
+//   - 每個帳號使用獨立的 `UserDataDir` Profile，因此可同時維護多個 YouTube 頻道的登入狀態。
+//   - 上傳流程針對 YouTube Studio（Polymer / Web Components）大量使用 Shadow DOM 的特性：
+//     1. 透過 `dom.Enable()` + `dom.GetDocument().WithDepth(-1).WithPierce(true)` 遞迴穿透 Shadow Root
+//        尋找 `<input type="file">`，再呼叫 `dom.SetFileInputFiles` 直接送出影片檔。
+//     2. 所有表單填寫（標題、說明、兒童選項、標籤、下一步、隱私權、發布/儲存按鈕）皆透過自訂
+//        `deepQuery` JS 遞迴搜尋 Shadow DOM 並模擬真實點擊與輸入。
+//     3. 偽裝與作業系統一致的標準桌面 Chrome User-Agent，避免無頭模式被擋在「不支援的瀏覽器」提示頁。
 package youtube
 
 import (
@@ -21,11 +31,15 @@ import (
 )
 
 var (
+	// reChannelID 從 YouTube Studio 網址擷取頻道 ID（例如 UCxxxxxxxx）。
 	reChannelID = regexp.MustCompile(`studio\.youtube\.com/channel/([A-Za-z0-9_-]+)`)
-	reVideoID   = regexp.MustCompile(`(?:youtu\.be/|youtube\.com/watch\?v=|youtube\.com/shorts/)([A-Za-z0-9_-]{11})`)
-	rePercent   = regexp.MustCompile(`(\d{1,3})\s*%`)
+	// reVideoID 從頁面的分享連結（youtu.be / watch?v= / shorts/）擷取 11 碼影片 ID。
+	reVideoID = regexp.MustCompile(`(?:youtu\.be/|youtube\.com/watch\?v=|youtube\.com/shorts/)([A-Za-z0-9_-]{11})`)
+	// rePercent 從上傳進度標籤（如「已上傳 42%」）擷取百分比數字。
+	rePercent = regexp.MustCompile(`(\d{1,3})\s*%`)
 )
 
+// desktopChromeUserAgent 回傳與目前作業系統相符的標準桌面 Chrome User-Agent，避免 HeadlessChrome 被 YouTube 阻擋。
 func desktopChromeUserAgent() string {
 	switch runtime.GOOS {
 	case "windows":
@@ -37,6 +51,7 @@ func desktopChromeUserAgent() string {
 	}
 }
 
+// buildChromedpAllocator 建立 chromedp 瀏覽器啟動器，設定獨立 Profile 目錄、反自動化偵測旗標與是否無頭模式。
 func buildChromedpAllocator(parent context.Context, profileDir, configuredBrowser string, headless bool) (context.Context, context.CancelFunc, error) {
 	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		return nil, nil, err
@@ -65,6 +80,7 @@ func buildChromedpAllocator(parent context.Context, profileDir, configuredBrowse
 	return allocCtx, cancel, nil
 }
 
+// walkFindFileInput 遞迴走訪完整 DOM 樹（包含 ShadowRoots 與 iframe ContentDocument）尋找 `<input type="file">` 節點。
 func walkFindFileInput(n *cdp.Node) cdp.NodeID {
 	if n == nil {
 		return 0
@@ -94,6 +110,7 @@ func walkFindFileInput(n *cdp.Node) cdp.NodeID {
 	return 0
 }
 
+// findShadowFileInputNodeID 啟用 CDP DOM 域並穿透 Shadow DOM 取得檔案上傳輸入框的 NodeID。
 func findShadowFileInputNodeID(ctx context.Context) cdp.NodeID {
 	var found cdp.NodeID
 	_ = chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
@@ -108,6 +125,7 @@ func findShadowFileInputNodeID(ctx context.Context) cdp.NodeID {
 	return found
 }
 
+// hasYouTubeAuthCookies 檢查目前瀏覽器工作階段是否已持有 Google/YouTube 登入驗證 Cookie。
 func hasYouTubeAuthCookies(ctx context.Context) bool {
 	var cookies []*network.Cookie
 	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
@@ -129,7 +147,8 @@ func hasYouTubeAuthCookies(ctx context.Context) bool {
 	return false
 }
 
-// AuthorizeBrowserAccount opens Chrome/Edge via native CDP (zero Playwright/Node.js) to log into YouTube Studio.
+// AuthorizeBrowserAccount 以可見視窗啟動本機瀏覽器開啟 YouTube Studio，等待使用者完成 Google 登入，
+// 偵測到頻道 ID 與登入 Cookie 後自動擷取頻道名稱並保存獨立 Profile。
 func (m *AccountManager) AuthorizeBrowserAccount(
 	ctx context.Context,
 	customLabel, existingAccountID, configuredBrowser string,
@@ -178,7 +197,7 @@ func (m *AccountManager) AuthorizeBrowserAccount(
 			chromedp.Title(&curTitle),
 		)
 		if err != nil {
-			// User manually closed the browser window
+			// 使用者手動關閉瀏覽器視窗
 			break
 		}
 		if hasYouTubeAuthCookies(tabCtx) {
@@ -239,6 +258,12 @@ func (m *AccountManager) AuthorizeBrowserAccount(
 	return m.upsertAccount(target)
 }
 
+// uploadViaBrowserCDP 載入已登入的獨立瀏覽器 Profile，自動完成 YouTube Studio 上傳精靈的每個步驟：
+//   1. 開啟上傳網址並偵測是否遇到「驗證您的身分」或「不支援瀏覽器」提示頁。
+//   2. 穿透 Shadow DOM 定位 `<input type="file">` 並送出本機影片檔案。
+//   3. 填寫標題、說明、是否為兒童專屬內容與標籤，連按 3 次「繼續」切換至瀏覽權限頁。
+//   4. 選擇指定隱私權（PRIVATE / UNLISTED / PUBLIC），輪詢進度標籤直到上傳完畢。
+//   5. 點擊「儲存 / 發布」按鈕，擷取最終 YouTube 影片 ID 與觀看網址。
 func uploadViaBrowserCDP(
 	ctx context.Context,
 	profileDir, channelID, videoPath string,

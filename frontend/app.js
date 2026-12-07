@@ -1,6 +1,20 @@
+/**
+ * 檔案用途：TubeRelay｜影流轉 前端主控制腳本（UI 狀態管理、Wails IPC 呼叫與事件監聽）。
+ * 運作方式：
+ *   - 透過 `window.go.main.App.<Method>()` 直接呼叫 Go 後端（app.go）綁定的原生方法。
+ *   - 透過 `window.runtime.EventsOn(...)` 監聽 Go 後端推送的即時事件：
+ *       * `task:updated`：單一任務進度/狀態更新，即時重繪任務佇列表
+ *       * `log:line`：yt-dlp / FFmpeg / YouTube 上傳日誌串流，附加到底部日誌區
+ *       * `accounts:updated`：YouTube 帳號新增/修改/刪除後同步刷新所有下拉選單與帳號表
+ *       * `binaries:updated`：yt-dlp / FFmpeg 自動安裝完成後即時更新狀態列與環境徽章
+ *   - 針對 Linux WebKit2GTK 的相容性實作了自訂深色右鍵選單（走 Wails 原生剪貼簿）與
+ *     自訂 HTML Modal 對話框（取代被停用的 window.prompt / window.confirm）。
+ */
+
 const App = () => window.go.main.App;
 const Runtime = () => window.runtime;
 
+// 任務狀態代碼對應的前端顯示中文名稱
 const STATUS_LABELS = {
   queued: "等待中",
   downloading: "下載中",
@@ -11,17 +25,19 @@ const STATUS_LABELS = {
   cancelled: "已取消",
 };
 
+// 全域前端狀態（由後端事件驅動更新）
 const state = {
-  tasks: new Map(),
-  taskOrder: [],
-  accounts: [],
-  selectedAccountId: "",
-  settings: null,
-  userToggledAutoUpload: false,
+  tasks: new Map(),           // task_id -> MediaTask
+  taskOrder: [],              // 維持任務加入順序
+  accounts: [],               // 已連結的 YouTube 帳號列表
+  selectedAccountId: "",      // 帳號管理頁目前反白選取的帳號 ID
+  settings: null,             // 目前載入的 AppSettings
+  userToggledAutoUpload: false, // 記錄使用者是否曾手動切換自動上傳開關，避免刷新帳號時覆蓋使用者選擇
 };
 
 const $ = (id) => document.getElementById(id);
 
+// 顯示底部浮動提示訊息（Toast），預設 3 秒後自動隱藏
 function showToast(msg, duration = 3000) {
   const el = $("toast");
   el.textContent = msg;
@@ -30,6 +46,7 @@ function showToast(msg, duration = 3000) {
   showToast._timer = setTimeout(() => el.classList.add("hidden"), duration);
 }
 
+// 附加單行即時日誌至底部預覽框，並限制最多保留 350 行以避免 DOM 過長影響效能
 function appendLog(line) {
   const box = $("log-output");
   const lines = box.textContent ? box.textContent.split("\n") : [];
@@ -39,6 +56,7 @@ function appendLog(line) {
   box.scrollTop = box.scrollHeight;
 }
 
+// 跳脫 HTML 特殊字元，防止影片標題或錯誤訊息中含尖括號造成 XSS 或版面錯亂
 function escapeHtml(s) {
   return String(s || "")
     .replace(/&/g, "&amp;")
@@ -47,7 +65,7 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-// --- Tabs ---
+// --- 分頁切換控制 ---
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const target = btn.dataset.tab;
@@ -56,12 +74,13 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   });
 });
 
+// 以程式方式切換至指定分頁（例如提交本機任務後自動跳回下載佇列頁查看進度）
 function switchTab(name) {
   const btn = document.querySelector(`.tab-btn[data-tab="${name}"]`);
   if (btn) btn.click();
 }
 
-// --- Auto Upload Pill ---
+// --- 自動上傳開關樣式與相關欄位同步 ---
 function syncAutoUploadUI() {
   const checked = $("dl-auto-upload").checked;
   $("auto-upload-pill").classList.toggle("checked", checked);
@@ -78,14 +97,14 @@ $("dl-auto-upload").addEventListener("change", () => {
   syncAutoUploadUI();
 });
 
-// --- URL counter ---
+// --- 即時網址計數器（呼叫 Go 後端 ExtractURLs 確保與實際入列解析邏輯一致）---
 async function updateUrlCount() {
   const urls = await App().ExtractURLs($("url-input").value);
   $("url-count").textContent = `已偵測有效網址：${(urls || []).length} 個`;
 }
 $("url-input").addEventListener("input", updateUrlCount);
 
-// --- Accounts rendering ---
+// --- YouTube 帳號列表與下拉選單渲染 ---
 function renderAccounts(accounts) {
   state.accounts = accounts || [];
   const dlSel = $("dl-account");
@@ -129,7 +148,7 @@ function renderAccounts(accounts) {
     }
   }
 
-  // Accounts table
+  // 更新「YouTube 帳號管理」分頁的表格內容
   const tbody = $("accounts-tbody");
   tbody.innerHTML = "";
   state.accounts.forEach((acc) => {
@@ -153,7 +172,7 @@ function renderAccounts(accounts) {
   refreshStatusBar();
 }
 
-// --- Queue table rendering ---
+// --- 任務佇列資料更新與表格渲染 ---
 function upsertTask(task) {
   if (!state.tasks.has(task.task_id)) {
     state.taskOrder.push(task.task_id);
@@ -766,7 +785,7 @@ $("btn-save-settings").onclick = async () => {
   showToast("設定已儲存");
 };
 
-// --- Bootstrap ---
+// --- 應用程式初始化與後端即時事件訂閱（Bootstrap）---
 window.addEventListener("DOMContentLoaded", async () => {
   await loadSettings();
   renderAccounts(await App().ListAccounts());
@@ -775,6 +794,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   await refreshStatusBar();
   syncAutoUploadUI();
   checkYtDlpVersion(false);
+  // 背景自動檢查 yt-dlp 與 FFmpeg，若本機缺少則自動下載安裝
   App().EnsureDependencies();
 
   if (Runtime()) {

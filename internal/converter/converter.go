@@ -1,3 +1,9 @@
+// 檔案用途：本機影音轉檔與音訊封裝模組（封裝 FFmpeg 與 FFprobe 命令列呼叫）。
+// 運作方式：
+//   1. 先以 `ffprobe` 探測來源影音的總秒數（Duration），作為進度計算基準。
+//   2. 啟動 `ffmpeg` 並加上 `-progress pipe:1`，逐行解析 `out_time_us=` 換算即時百分比回報給前端。
+//   3. 支援將本機檔案轉檔成 MP4（最佳 / 1080p / 720p）、MKV（無損封裝）、MP3 320k、M4A 256k。
+//   4. 若使用者上傳純音訊（MP3 / M4A / WAV / FLAC）至 YouTube，自動以封面縮圖或深色底圖封裝成 MP4。
 package converter
 
 import (
@@ -14,6 +20,7 @@ import (
 	"github.com/sys9712/TubeRelay/internal/models"
 )
 
+// ProbeDurationSeconds 使用 ffprobe 取得影音檔案總長度（秒）；若找不到 ffprobe 或讀取失敗回傳 0。
 func ProbeDurationSeconds(ctx context.Context, inputPath, configuredFFmpeg, appBinDir string) float64 {
 	ffprobe := binaries.FindBinary("ffprobe", configuredFFmpeg, appBinDir)
 	if ffprobe == "" {
@@ -37,6 +44,7 @@ func ProbeDurationSeconds(ctx context.Context, inputPath, configuredFFmpeg, appB
 	return val
 }
 
+// runFFmpeg 執行 FFmpeg 並即時讀取 `-progress pipe:1` 輸出，將已處理微秒數（out_time_us）換算為 0~100% 進度回呼。
 func runFFmpeg(ctx context.Context, ffmpegPath string, args []string, totalDuration float64, onProgress func(float64)) error {
 	fullArgs := append([]string{"-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats"}, args...)
 	cmd := exec.CommandContext(ctx, ffmpegPath, fullArgs...)
@@ -81,7 +89,8 @@ func runFFmpeg(ctx context.Context, ffmpegPath string, args []string, totalDurat
 	return nil
 }
 
-// ConvertMedia converts a local media file into the chosen OutputFormat.
+// ConvertMedia 將本機影音檔轉換成指定的 OutputFormat；若本機尚未安裝 FFmpeg 會自動下載安裝。
+// 若輸出路徑與來源檔完全相同，會自動加上 `_converted` 後綴避免覆寫原檔。
 func ConvertMedia(
 	ctx context.Context,
 	inputPath, outputDir string,
@@ -100,6 +109,7 @@ func ConvertMedia(
 	if _, err := os.Stat(inputPath); err != nil {
 		return "", fmt.Errorf("找不到來源檔案：%s", inputPath)
 	}
+	// 防呆：若 outputDir 與某個同名檔案衝突（例如執行檔），自動改用 _Downloads 子目錄
 	if st, err := os.Stat(outputDir); err == nil && !st.IsDir() {
 		outputDir = outputDir + "_Downloads"
 	}
@@ -140,7 +150,8 @@ func ConvertMedia(
 	return outPath, nil
 }
 
-// WrapAudioAsMP4ForYouTube wraps an audio file with optional thumbnail into an MP4 for YouTube upload.
+// WrapAudioAsMP4ForYouTube 將純音訊檔封裝成 YouTube 可接受的 H.264/AAC MP4 影片檔。
+// 若提供有效封面縮圖（thumbnailPath），則以靜態圖片循環作為畫面；否則自動生成 1280x720 深色背景畫面。
 func WrapAudioAsMP4ForYouTube(
 	ctx context.Context,
 	audioPath, thumbnailPath, configuredFFmpeg, appBinDir string,
@@ -164,7 +175,7 @@ func WrapAudioAsMP4ForYouTube(
 		if _, err := os.Stat(thumbnailPath); err == nil {
 			args = []string{
 				"-y", "-loop", "1", "-i", thumbnailPath, "-i", audioPath,
-				"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+				"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", // 確保寬高為偶數，符合 yuv420p 編碼要求
 				"-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
 				"-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", outPath,
 			}

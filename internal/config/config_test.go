@@ -1,3 +1,5 @@
+// 檔案用途：internal/config 設定管理器單元測試。
+// 測試內容：驗證預設值初始化、設定寫入 settings.json 以及重新載入後的欄位一致性。
 package config
 
 import (
@@ -5,6 +7,7 @@ import (
 	"testing"
 )
 
+// TestConfigRoundtrip 驗證設定檔建立、修改儲存與重新讀取的完整循環。
 func TestConfigRoundtrip(t *testing.T) {
 	tmp := t.TempDir()
 	mgr, err := NewManager(tmp)

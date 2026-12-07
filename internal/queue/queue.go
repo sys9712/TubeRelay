@@ -1,3 +1,9 @@
+// 檔案用途：並發任務佇列管理器（串聯「下載 → 轉檔/音訊封裝 → 上傳 YouTube」完整管線）。
+// 運作方式：
+//   - 使用帶緩衝的 channel（`sem chan struct{}`）作為信號量，嚴格限制同時執行的任務數（預設 2，可調 1~6）。
+//   - 每個任務擁有獨立的 `context.CancelFunc`，可隨時從前端取消正在下載、轉檔或上傳中的單一任務。
+//   - 透過 `sync.RWMutex` 保護任務狀態表（`tasks`）與顯示順序（`order`），每次狀態更新皆自動透過回呼
+//     `onTask` 推送最新任務快照給 Wails 前端重繪列表。
 package queue
 
 import (
@@ -19,11 +25,13 @@ import (
 )
 
 var (
+	// reConcatURL 在緊鄰的 `http://` 或 `https://` 前補空白，支援使用者未換行直接連貼多個網址。
 	reConcatURL = regexp.MustCompile(`(https?://)`)
-	reURL       = regexp.MustCompile(`https?://[^\s,;\"'<>]+`)
+	// reURL 擷取單一有效 http(s) 網址，排除空白、逗號、分號與引號等常見分隔符。
+	reURL = regexp.MustCompile(`https?://[^\s,;\"'<>]+`)
 )
 
-// ExtractURLs extracts multiple deduplicated http(s) URLs across newlines, spaces, commas, or concatenated strings.
+// ExtractURLs 從任意多行/空白/逗號/相連文字中抽取所有不重複的 http(s) 網址，並自動略過 `#` 開頭的註解行。
 func ExtractURLs(raw string) []string {
 	normalized := reConcatURL.ReplaceAllString(raw, " $1")
 	seen := map[string]struct{}{}
@@ -47,25 +55,28 @@ func ExtractURLs(raw string) []string {
 	return out
 }
 
+// newTaskID 產生 10 碼隨機十六進位任務識別碼（5 bytes crypto/rand）。
 func newTaskID() string {
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
+// Manager 管理所有下載、轉檔、上傳任務的生命週期與背景並發排程。
 type Manager struct {
 	mu       sync.RWMutex
 	cfg      *config.Manager
 	accounts *youtube.AccountManager
-	onTask   func(models.MediaTask)
-	onLog    func(string)
+	onTask   func(models.MediaTask) // 任務狀態/進度變更時的推送回呼
+	onLog    func(string)           // 執行日誌推送回呼
 
-	tasks   map[string]*models.MediaTask
-	order   []string
-	cancels map[string]context.CancelFunc
-	sem     chan struct{}
+	tasks   map[string]*models.MediaTask  // TaskID -> 任務物件
+	order   []string                      // 保持加入先後順序的 TaskID 切片
+	cancels map[string]context.CancelFunc // TaskID -> 用於取消該任務的 CancelFunc
+	sem     chan struct{}                 // 控制最大同時執行任務數的信號量
 }
 
+// NewManager 建立任務佇列管理器，依據設定檔中的 MaxConcurrentTasks 初始化並發信號量。
 func NewManager(
 	cfg *config.Manager,
 	accounts *youtube.AccountManager,
@@ -87,6 +98,7 @@ func NewManager(
 	}
 }
 
+// ListTasks 依加入順序回傳目前佇列中所有任務的副本切片（執行緒安全）。
 func (m *Manager) ListTasks() []models.MediaTask {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -99,6 +111,7 @@ func (m *Manager) ListTasks() []models.MediaTask {
 	return res
 }
 
+// Enqueue 將新任務加入佇列，立即推送初始狀態（StatusQueued）並啟動背景 goroutine 等待信號量執行。
 func (m *Manager) Enqueue(task models.MediaTask) models.MediaTask {
 	if task.TaskID == "" {
 		task.TaskID = newTaskID()
@@ -123,6 +136,7 @@ func (m *Manager) Enqueue(task models.MediaTask) models.MediaTask {
 	return cp
 }
 
+// Cancel 取消指定任務；若任務尚在排隊尚未取得信號量，立即將其狀態標記為已取消。
 func (m *Manager) Cancel(taskID string) {
 	m.mu.Lock()
 	cancel, ok := m.cancels[taskID]
@@ -141,6 +155,7 @@ func (m *Manager) Cancel(taskID string) {
 	m.mu.Unlock()
 }
 
+// Retry 複製指定任務的參數，重置進度與錯誤訊息後以新 TaskID 重新排入佇列執行。
 func (m *Manager) Retry(taskID string) (models.MediaTask, bool) {
 	m.mu.RLock()
 	t, ok := m.tasks[taskID]
@@ -162,6 +177,7 @@ func (m *Manager) Retry(taskID string) (models.MediaTask, bool) {
 	return m.Enqueue(clone), true
 }
 
+// ClearFinished 移除佇列中所有已結束（已完成、失敗、已取消）的任務，保留排隊與執行中的項目。
 func (m *Manager) ClearFinished() []models.MediaTask {
 	m.mu.Lock()
 	var kept []string
@@ -179,6 +195,7 @@ func (m *Manager) ClearFinished() []models.MediaTask {
 	return m.ListTasks()
 }
 
+// Shutdown 於應用程式關閉時呼叫，觸發所有任務的 CancelFunc 中止執行中的外部子行程。
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	for _, cancel := range m.cancels {
@@ -187,18 +204,21 @@ func (m *Manager) Shutdown() {
 	m.mu.Unlock()
 }
 
+// emit 安全呼叫任務更新回呼。
 func (m *Manager) emit(t models.MediaTask) {
 	if m.onTask != nil {
 		m.onTask(t)
 	}
 }
 
+// log 安全呼叫日誌回呼。
 func (m *Manager) log(msg string) {
 	if m.onLog != nil {
 		m.onLog(msg)
 	}
 }
 
+// update 在鎖保護下更新單一任務欄位，解鎖後立即推送最新狀態快照。
 func (m *Manager) update(taskID string, fn func(*models.MediaTask)) {
 	m.mu.Lock()
 	t, ok := m.tasks[taskID]
@@ -212,6 +232,11 @@ func (m *Manager) update(taskID string, fn func(*models.MediaTask)) {
 	m.emit(cp)
 }
 
+// run 單一任務的完整執行管線：
+//   步驟 1：等待並發信號量（若排隊期間被取消則直接結束）。
+//   步驟 2：若為本機檔案則依需要呼叫 FFmpeg 轉檔；若為網址則呼叫 yt-dlp 下載。
+//   步驟 3：若啟用自動上傳，純音訊會先封裝為 MP4，再交由 YouTube 上傳器（API 或瀏覽器模式）上傳。
+//   步驟 4：上傳完成後依設定決定是否刪除本機暫存檔，並更新任務為 StatusCompleted。
 func (m *Manager) run(ctx context.Context, taskID string) {
 	select {
 	case m.sem <- struct{}{}:
@@ -237,6 +262,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 	var desc string
 
 	if task.SourceLocalFile != "" {
+		// 分支 A：本機影音檔案轉檔 / 直接上傳
 		src := task.SourceLocalFile
 		stem := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 		if task.Title == "" {
@@ -266,6 +292,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 			t.OutputPath = task.OutputPath
 		})
 	} else {
+		// 分支 B：從網路連結透過 yt-dlp 下載
 		m.update(taskID, func(t *models.MediaTask) {
 			t.Status = models.StatusDownloading
 			t.Progress = 0
@@ -314,6 +341,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 	}
 
 	if task.UploadOptions.Enabled {
+		// 若目標檔為純音訊，YouTube 僅接受影片格式，因此先用 FFmpeg 封裝成暫存 MP4
 		uploadFile := task.OutputPath
 		tempWrapped := ""
 		ext := strings.ToLower(filepath.Ext(uploadFile))
@@ -385,6 +413,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 	})
 }
 
+// failOrCancel 依錯誤是否源自 context.Canceled 區分「使用者取消」或「執行失敗」，寫入日誌並更新任務狀態。
 func (m *Manager) failOrCancel(ctx context.Context, taskID, label string, err error) {
 	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 		m.log("任務已取消：" + label)

@@ -1,3 +1,11 @@
+/*
+ * 檔案用途：TubeRelay｜影流轉 深海藍深色主題樣式表。
+ * 設計說明：
+ *   - 以 `:root` CSS 變數集中定義背景、卡片表面、邊框、主色（藍）與強調色（翠綠/紅）。
+ *   - 設定 `color-scheme: dark` 與明確的 `select option` 深色背景，修正 Linux WebKit2GTK
+ *     下拉選單展開時出現「白底白字」的系統相容性問題。
+ *   - 針對桌面應用手感停用全域文字選取（user-select: none），僅對輸入框與日誌區開放選取。
+ */
 :root {
   color-scheme: dark;
   --bg: #0f172a;

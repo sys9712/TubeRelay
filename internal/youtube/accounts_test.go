@@ -1,3 +1,5 @@
+// 檔案用途：internal/youtube 多帳號管理器單元測試。
+// 測試內容：驗證瀏覽器與 API 雙模式帳號的新增（upsert）、設為預設、修改標籤與移除時同步清理 Profile 目錄。
 package youtube
 
 import (
@@ -9,6 +11,7 @@ import (
 	"github.com/sys9712/TubeRelay/internal/models"
 )
 
+// TestAccountManagerCRUD 驗證帳號管理器的完整增刪改查與預設遞補邏輯。
 func TestAccountManagerCRUD(t *testing.T) {
 	tmp := t.TempDir()
 	cfg, err := config.NewManager(tmp)

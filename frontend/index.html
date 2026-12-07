@@ -1,4 +1,13 @@
 <!DOCTYPE html>
+<!--
+  檔案用途：TubeRelay｜影流轉 單頁式桌面介面主結構（由 Go embed 打包進單一執行檔）。
+  運作方式：頂部導覽列切換 4 大功能分頁：
+    1. #tab-download（下載與轉存佇列）：批次貼上連結、設定格式/自動上傳/標籤、即時進度表與日誌。
+    2. #tab-local（本機轉檔 / 上傳）：選取本機影音檔、FFmpeg 轉檔並直接上傳至 YouTube。
+    3. #tab-accounts（YouTube 帳號管理）：官方 API OAuth 登入、瀏覽器 Studio 登入、多帳號管理。
+    4. #tab-settings（設定）：預設輸出目錄、並發任務數、yt-dlp/FFmpeg 自動安裝與上傳預設值。
+  底部附帶：自訂右鍵選單（#ctx-menu）、自訂 Modal 對話框（#app-modal，取代 WebKit2GTK 停用的 prompt/confirm）與 Toast 提示列。
+-->
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
@@ -23,7 +32,7 @@
     </header>
 
     <main class="content">
-      <!-- TAB 1: Download & Queue -->
+      <!-- 分頁 1：批次連結下載與即時任務佇列 -->
       <section class="tab-panel active" id="tab-download">
         <div class="card">
           <div class="card-header">

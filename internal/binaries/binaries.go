@@ -1,3 +1,10 @@
+// 檔案用途：外部執行檔（yt-dlp、FFmpeg、FFprobe、本機瀏覽器）的自動偵測、版本比對與一鍵下載安裝模組。
+// 運作方式：
+//   - 偵測順序：1) 使用者手動設定路徑 → 2) 應用專屬 bin 目錄（~/.config/TubeRelay/bin）→
+//     3) 執行檔旁與各作業系統常見安裝路徑（Homebrew / WinGet / /usr/bin）→ 4) 系統 PATH。
+//   - 自動安裝：若系統未安裝 yt-dlp 或 FFmpeg，自動從官方可信來源下載對應平台靜態執行檔
+//     （yt-dlp 官方 GitHub Releases、BtbN FFmpeg-Builds、macOS evermeet.cx），
+//     採用「先寫入 .tmp 暫存檔再原子改名（os.Rename）」機制避免下載中斷造成檔案毀損。
 package binaries
 
 import (
@@ -15,6 +22,7 @@ import (
 	"time"
 )
 
+// exeName 依目前作業系統補上副檔名（Windows 回傳 name.exe，Linux/macOS 維持原名）。
 func exeName(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"
@@ -22,11 +30,13 @@ func exeName(name string) string {
 	return name
 }
 
+// isFile 判斷指定路徑是否存在且為一般檔案（排除資料夾）。
 func isFile(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
 }
 
+// extraSearchDirs 回傳額外搜尋外部執行檔的候選資料夾列表（涵蓋應用 bin、執行檔同層、Homebrew、WinGet 等）。
 func extraSearchDirs(appBinDir string) []string {
 	var dirs []string
 	if appBinDir != "" {
@@ -50,7 +60,8 @@ func extraSearchDirs(appBinDir string) []string {
 	return dirs
 }
 
-// FindBinary locates ffmpeg, ffprobe, or yt-dlp across configured path, app bin dir, common dirs, and PATH.
+// FindBinary 搜尋指定名稱（ffmpeg / ffprobe / yt-dlp）的執行檔路徑。
+// 若尋找 ffprobe 且使用者設定的是 ffmpeg 執行檔路徑，會自動嘗試同目錄下的 ffprobe。
 func FindBinary(name, configuredPath, appBinDir string) string {
 	target := exeName(name)
 	if configuredPath != "" {
@@ -83,7 +94,8 @@ func FindBinary(name, configuredPath, appBinDir string) string {
 	return ""
 }
 
-// FindBrowser locates an installed Chrome / Edge / Chromium executable on Linux, macOS, or Windows 11.
+// FindBrowser 偵測本機已安裝的 Chromium 系瀏覽器（Chrome / Edge / Brave / Chromium），
+// 供 YouTube 瀏覽器登入與 chromedp 自動上傳使用。
 func FindBrowser(configuredPath string) string {
 	if configuredPath != "" && isFile(configuredPath) {
 		return configuredPath
@@ -121,7 +133,8 @@ func FindBrowser(configuredPath string) string {
 	return ""
 }
 
-// DownloadLatestYtDlp downloads the official standalone yt-dlp binary into appBinDir.
+// DownloadLatestYtDlp 從 yt-dlp 官方 GitHub Releases 下載對應作業系統的獨立執行檔至 appBinDir，
+// 並設定可執行權限（0755）。
 func DownloadLatestYtDlp(ctx context.Context, appBinDir string, logFn func(string)) (string, error) {
 	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
 		return "", err
@@ -183,7 +196,7 @@ func DownloadLatestYtDlp(ctx context.Context, appBinDir string, logFn func(strin
 	return dest, nil
 }
 
-// GetYtDlpVersion returns the local yt-dlp version string (e.g. "2026.11.23") or "" if unavailable.
+// GetYtDlpVersion 執行本機 `yt-dlp --version` 取得目前版本號字串（例如 "2026.11.23"）；未安裝或失敗時回傳空字串。
 func GetYtDlpVersion(ctx context.Context, configuredPath, appBinDir string) string {
 	bin := FindBinary("yt-dlp", configuredPath, appBinDir)
 	if bin == "" {
@@ -200,7 +213,7 @@ func GetYtDlpVersion(ctx context.Context, configuredPath, appBinDir string) stri
 	return strings.TrimSpace(string(out))
 }
 
-// FetchLatestYtDlpTag queries GitHub Releases API for the latest official yt-dlp release tag.
+// FetchLatestYtDlpTag 查詢 GitHub Releases API 取得 yt-dlp 官方最新發佈的版本標籤（tag_name）。
 func FetchLatestYtDlpTag(ctx context.Context) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -232,6 +245,7 @@ func FetchLatestYtDlpTag(ctx context.Context) (string, error) {
 	return strings.TrimSpace(payload.TagName), nil
 }
 
+// downloadToFile 將指定 HTTP URL 的檔案串流下載並寫入本機 dest 路徑（逾時 8 分鐘，適用於大型壓縮檔）。
 func downloadToFile(ctx context.Context, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -256,6 +270,7 @@ func downloadToFile(ctx context.Context, url, dest string) error {
 	return err
 }
 
+// extractFromZip 從 ZIP 壓縮檔中找出檔名符合 targetBaseName 的執行檔，解壓至 destPath 並賦予 0755 權限。
 func extractFromZip(zipPath, targetBaseName, destPath string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -293,7 +308,10 @@ func extractFromZip(zipPath, targetBaseName, destPath string) error {
 	return fmt.Errorf("壓縮檔內找不到 %s", targetBaseName)
 }
 
-// DownloadLatestFFmpeg automatically downloads static ffmpeg & ffprobe binaries into appBinDir.
+// DownloadLatestFFmpeg 依作業系統自動下載並解壓靜態編譯版 ffmpeg 與 ffprobe 至 appBinDir：
+//   - Windows：下載 BtbN win64-gpl.zip 並解出 ffmpeg.exe / ffprobe.exe
+//   - macOS：下載 evermeet.cx 官方 release zip 並解出 ffmpeg / ffprobe
+//   - Linux：下載 BtbN linux64-gpl.tar.xz，透過系統 tar 解壓並複製 ffmpeg / ffprobe
 func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(string)) (string, error) {
 	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
 		return "", err
