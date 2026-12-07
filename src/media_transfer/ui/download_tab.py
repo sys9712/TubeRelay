@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import subprocess
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -40,6 +41,27 @@ from media_transfer.models import (
     TaskStatus,
     UploadOptions,
 )
+
+_URL_PATTERN = re.compile(r"https?://[^\s,;\"'<>]+")
+
+
+def extract_urls(raw_text: str) -> list[str]:
+    """Extract multiple http(s) URLs from text (handles newlines, spaces, commas, or concatenated URLs)."""
+    # Split concatenated URLs like "https://a.comhttps://b.com"
+    normalized = re.sub(r"(?<!^)(https?://)", r" \1", raw_text)
+    seen: set[str] = set()
+    result: list[str] = []
+    for line in normalized.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        matches = _URL_PATTERN.findall(stripped)
+        for url in matches:
+            cleaned = url.rstrip(".,;)")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                result.append(cleaned)
+    return result
 
 
 def open_path_in_file_manager(path_str: str) -> None:
@@ -82,19 +104,23 @@ class DownloadTab(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
 
         # --- Top input group ---
-        input_group = QGroupBox("批次影音連結（支援 YouTube / Bilibili / X / Instagram 等，每行一個連結）")
+        input_group = QGroupBox("批次影音連結（可一次貼上多個網址：支援換行、空白、逗號分隔或匯入 .txt）")
         input_layout = QVBoxLayout(input_group)
 
         self.url_input = QPlainTextEdit()
         self.url_input.setPlaceholderText(
-            "在此貼上一個或多個影音網址，每行一筆，例如：\n"
+            "在此貼上一個或多個影音網址（可換行、空白或逗號分隔），例如：\n"
             "https://www.youtube.com/watch?v=...\n"
-            "https://www.bilibili.com/video/BV..."
+            "https://www.bilibili.com/video/BV...\n"
+            "https://x.com/.../status/..."
         )
-        self.url_input.setMaximumHeight(110)
+        self.url_input.setMinimumHeight(105)
+        self.url_input.setMaximumHeight(160)
+        self.url_input.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.url_input.textChanged.connect(self._update_url_count)
         input_layout.addWidget(self.url_input)
 
-        # Options row 1: Format + Output Dir + Quick paste/clear
+        # Options row 1: Format + Output Dir + Quick paste/import/clear
         opt_row1 = QHBoxLayout()
         opt_row1.addWidget(QLabel("輸出格式："))
         self.format_combo = QComboBox()
@@ -102,25 +128,34 @@ class DownloadTab(QWidget):
             self.format_combo.addItem(fmt.label, fmt)
         opt_row1.addWidget(self.format_combo)
 
-        opt_row1.addSpacing(12)
+        opt_row1.addSpacing(10)
         opt_row1.addWidget(QLabel("儲存資料夾："))
         self.output_dir_edit = QLineEdit()
-        self.output_dir_edit.setMinimumWidth(240)
+        self.output_dir_edit.setMinimumWidth(200)
         opt_row1.addWidget(self.output_dir_edit, stretch=1)
 
         browse_btn = QPushButton("選擇...")
         browse_btn.clicked.connect(self._browse_output_dir)
         opt_row1.addWidget(browse_btn)
 
-        paste_btn = QPushButton("貼上剪貼簿")
+        paste_btn = QPushButton("貼上附加")
         paste_btn.clicked.connect(self._paste_clipboard)
         opt_row1.addWidget(paste_btn)
+
+        import_btn = QPushButton("匯入 .txt")
+        import_btn.clicked.connect(self._import_urls_from_file)
+        opt_row1.addWidget(import_btn)
 
         clear_input_btn = QPushButton("清空")
         clear_input_btn.clicked.connect(self.url_input.clear)
         opt_row1.addWidget(clear_input_btn)
 
         input_layout.addLayout(opt_row1)
+
+        # Live URL count indicator
+        self.url_count_label = QLabel("已偵測有效網址：0 個")
+        self.url_count_label.setStyleSheet("color: #93c5fd; font-size: 12px;")
+        input_layout.addWidget(self.url_count_label)
 
         # Options row 2: Auto-upload to specified YouTube account
         opt_row2 = QHBoxLayout()
@@ -224,6 +259,10 @@ class DownloadTab(QWidget):
         if chosen:
             self.output_dir_edit.setText(chosen)
 
+    def _update_url_count(self) -> None:
+        urls = extract_urls(self.url_input.toPlainText())
+        self.url_count_label.setText(f"已偵測有效網址：{len(urls)} 個")
+
     def _paste_clipboard(self) -> None:
         clipboard = QGuiApplication.clipboard()
         text = clipboard.text().strip()
@@ -232,11 +271,25 @@ class DownloadTab(QWidget):
             combined = f"{existing}\n{text}" if existing else text
             self.url_input.setPlainText(combined)
 
+    def _import_urls_from_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "選擇網址清單文字檔", "", "文字檔 (*.txt);;所有檔案 (*)"
+        )
+        if not path:
+            return
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="ignore").strip()
+            if content:
+                existing = self.url_input.toPlainText().strip()
+                combined = f"{existing}\n{content}" if existing else content
+                self.url_input.setPlainText(combined)
+        except Exception as exc:
+            QMessageBox.warning(self, "讀取失敗", f"無法讀取檔案：{exc}")
+
     def _enqueue_urls(self) -> None:
-        raw_lines = self.url_input.toPlainText().splitlines()
-        urls = [line.strip() for line in raw_lines if line.strip() and not line.strip().startswith("#")]
+        urls = extract_urls(self.url_input.toPlainText())
         if not urls:
-            QMessageBox.information(self, "提示", "請先貼上至少一個影音連結。")
+            QMessageBox.information(self, "提示", "請先貼上至少一個有效的 http:// 或 https:// 影音連結。")
             return
 
         output_dir = self.output_dir_edit.text().strip() or self._settings_provider().output_dir
