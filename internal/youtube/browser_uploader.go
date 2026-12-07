@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
@@ -35,15 +37,61 @@ func buildChromedpAllocator(parent context.Context, profileDir, configuredBrowse
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(exe),
 		chromedp.UserDataDir(profileDir),
-		chromedp.Flag("headless", headless),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("enable-automation", false),
 		chromedp.Flag("no-first-run", true),
 		chromedp.Flag("no-default-browser-check", true),
 		chromedp.WindowSize(1280, 860),
 	)
+	if headless {
+		opts = append(opts, chromedp.Flag("headless", "new"))
+	} else {
+		opts = append(opts, chromedp.Flag("headless", false))
+	}
 	allocCtx, cancel := chromedp.NewExecAllocator(parent, opts...)
 	return allocCtx, cancel, nil
+}
+
+func walkFindFileInput(n *cdp.Node) cdp.NodeID {
+	if n == nil {
+		return 0
+	}
+	if strings.EqualFold(n.LocalName, "input") || strings.EqualFold(n.NodeName, "INPUT") {
+		for i := 0; i+1 < len(n.Attributes); i += 2 {
+			if strings.EqualFold(n.Attributes[i], "type") && strings.EqualFold(n.Attributes[i+1], "file") {
+				return n.NodeID
+			}
+		}
+	}
+	for _, sr := range n.ShadowRoots {
+		if id := walkFindFileInput(sr); id != 0 {
+			return id
+		}
+	}
+	if n.ContentDocument != nil {
+		if id := walkFindFileInput(n.ContentDocument); id != 0 {
+			return id
+		}
+	}
+	for _, ch := range n.Children {
+		if id := walkFindFileInput(ch); id != 0 {
+			return id
+		}
+	}
+	return 0
+}
+
+func findShadowFileInputNodeID(ctx context.Context) cdp.NodeID {
+	var found cdp.NodeID
+	_ = chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+		root, err := dom.GetDocument().WithDepth(-1).WithPierce(true).Do(c)
+		if err != nil {
+			return err
+		}
+		found = walkFindFileInput(root)
+		return nil
+	}))
+	return found
 }
 
 func hasYouTubeAuthCookies(ctx context.Context) bool {
@@ -237,28 +285,27 @@ func uploadViaBrowserCDP(
 		return "", "", "", fmt.Errorf("無法開啟 YouTube Studio：%w", err)
 	}
 
-	// Wait for file input or detect identity verification
+	// Wait for file input (piercing Shadow DOM) or detect identity verification
 	waitDur := 120 * time.Second
 	if headless {
-		waitDur = 25 * time.Second
+		waitDur = 30 * time.Second
 	}
 	deadline := time.Now().Add(waitDur)
 	notifiedVerify := false
-	fileInputReady := false
+	var fileNodeID cdp.NodeID
 
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return "", "", "", ctx.Err()
 		}
 		var curURL string
-		var needsVerify, hasInput bool
+		var needsVerify bool
 		_ = chromedp.Run(tabCtx,
 			chromedp.Location(&curURL),
 			chromedp.Evaluate(`(() => {
 				const txt = (document.body && document.body.innerText) || "";
 				return /驗證您的身分|Verify it.?s you|確認這是您本人|Proceed to verify/i.test(txt);
 			})()`, &needsVerify),
-			chromedp.Evaluate(`!!document.querySelector('input[type="file"]')`, &hasInput),
 		)
 
 		if strings.Contains(strings.ToLower(curURL), "accounts.google.com") || strings.Contains(strings.ToLower(curURL), "reauth") || needsVerify {
@@ -276,18 +323,29 @@ func uploadViaBrowserCDP(
 			continue
 		}
 
-		if hasInput {
-			fileInputReady = true
+		if id := findShadowFileInputNodeID(tabCtx); id != 0 {
+			fileNodeID = id
 			break
 		}
 
-		// Try clicking upload/create button if upload modal isn't open yet
+		// Try clicking upload/create button (also piercing Shadow DOM) if upload modal isn't open yet
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
-			const up = document.querySelector('#upload-icon, ytcp-icon-button#upload-icon');
+			function deepQuery(root, sel) {
+				const direct = root.querySelector(sel);
+				if (direct) return direct;
+				for (const el of root.querySelectorAll('*')) {
+					if (el.shadowRoot) {
+						const found = deepQuery(el.shadowRoot, sel);
+						if (found) return found;
+					}
+				}
+				return null;
+			}
+			const up = deepQuery(document, '#upload-icon, ytcp-icon-button#upload-icon');
 			if (up) { up.click(); return true; }
-			const cr = document.querySelector('#create-icon, ytcp-button#create-icon');
+			const cr = deepQuery(document, '#create-icon, ytcp-button#create-icon');
 			if (cr) { cr.click(); setTimeout(() => {
-				const item = document.querySelector('#text-item-0, tp-yt-paper-item[test-id="upload-beta"]');
+				const item = deepQuery(document, '#text-item-0, tp-yt-paper-item[test-id="upload-beta"]');
 				if (item) item.click();
 			}, 600); return true; }
 			return false;
@@ -296,14 +354,16 @@ func uploadViaBrowserCDP(
 		time.Sleep(1 * time.Second)
 	}
 
-	if !fileInputReady {
+	if fileNodeID == 0 {
 		var curURL, curTitle string
 		_ = chromedp.Run(tabCtx, chromedp.Location(&curURL), chromedp.Title(&curTitle))
 		return "", "", "", fmt.Errorf("找不到 YouTube Studio 上傳欄位（頁面：%s | %s）。建議改用免費「官方 API 模式」最穩定", curTitle, curURL)
 	}
 
 	logf("送出影片檔案：" + filepath.Base(absVideo))
-	if err := chromedp.Run(tabCtx, chromedp.SetUploadFiles(`input[type="file"]`, []string{absVideo}, chromedp.ByQuery)); err != nil {
+	if err := chromedp.Run(tabCtx, chromedp.ActionFunc(func(c context.Context) error {
+		return dom.SetFileInputFiles([]string{absVideo}).WithNodeID(fileNodeID).Do(c)
+	})); err != nil {
 		return "", "", "", fmt.Errorf("送出影片檔案失敗：%w", err)
 	}
 	if onProgress != nil {

@@ -60,6 +60,11 @@ func BuildArgs(o Options, ffmpegBin string) []string {
 	if ffmpegBin != "" {
 		args = append(args, "--ffmpeg-location", filepath.Dir(ffmpegBin))
 	}
+	if _, err := exec.LookPath("deno"); err != nil {
+		if nodePath, err2 := exec.LookPath("node"); err2 == nil {
+			args = append(args, "--js-runtimes", "node:"+nodePath)
+		}
+	}
 	if o.CookiesFile != "" {
 		if _, err := os.Stat(o.CookiesFile); err == nil {
 			args = append(args, "--cookies", o.CookiesFile)
