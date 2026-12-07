@@ -329,8 +329,16 @@ func uploadViaBrowserCDP(
 			break
 		}
 
-		// Try clicking upload/create button (also piercing Shadow DOM) if upload modal isn't open yet
+		// Auto-click "直接前往 YOUTUBE 工作室" / "SKIP TO YOUTUBE STUDIO" if shown,
+		// or click upload/create button (piercing Shadow DOM) if upload modal isn't open yet
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(`(() => {
+			for (const a of document.querySelectorAll('a, button')) {
+				const t = (a.innerText || '').trim();
+				if (/直接前往\s*YOUTUBE\s*工作室|SKIP\s*TO\s*YOUTUBE\s*STUDIO|CONTINUE\s*TO\s*STUDIO/i.test(t)) {
+					a.click();
+					return true;
+				}
+			}
 			function deepQuery(root, sel) {
 				const direct = root.querySelector(sel);
 				if (direct) return direct;
