@@ -631,26 +631,67 @@ func uploadViaBrowserCDP(
 
 	logf("點擊儲存 / 發布...")
 	doneClicked := false
-	doneDeadline := time.Now().Add(20 * time.Second)
+	doneDeadline := time.Now().Add(45 * time.Second)
+	var lastDoneDiag string
 	for time.Now().Before(doneDeadline) {
-		var ok bool
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
+		var diag string
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 			%s
-			const b = deepQuery(document, '#done-button');
-			if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
-				b.click();
-				return true;
+			function allElements(root, out = []) {
+				for (const el of root.querySelectorAll('*')) {
+					out.push(el);
+					if (el.shadowRoot) allElements(el.shadowRoot, out);
+				}
+				return out;
 			}
-			return false;
-		})()`, deepQueryJS), &ok))
-		if ok {
+			// 1. Try #done-button and its inner <button>
+			let b = deepQuery(document, '#done-button');
+			if (b) {
+				const inner = (b.shadowRoot && b.shadowRoot.querySelector('button')) || b.querySelector('button') || b;
+				const isDis = !!(b.disabled || inner.disabled || b.getAttribute('aria-disabled') === 'true' || inner.getAttribute('aria-disabled') === 'true');
+				if (!isDis) {
+					inner.click();
+					b.click();
+					return 'CLICKED:#done-button';
+				}
+				return 'DISABLED:#done-button:' + (b.innerText || '').trim();
+			}
+			// 2. Fallback: find visible Save / Publish button by text
+			for (const el of allElements(document)) {
+				if (el.tagName === 'BUTTON' || el.tagName === 'YTCP-BUTTON') {
+					const t = (el.innerText || el.getAttribute('aria-label') || '').trim();
+					if (/^(儲存|發布|發佈|Save|Publish)$/i.test(t)) {
+						const inner = (el.shadowRoot && el.shadowRoot.querySelector('button')) || el.querySelector('button') || el;
+						const isDis = !!(el.disabled || inner.disabled || el.getAttribute('aria-disabled') === 'true' || inner.getAttribute('aria-disabled') === 'true');
+						if (!isDis && inner.offsetParent !== null) {
+							inner.click();
+							return 'CLICKED:' + t;
+						}
+						return 'DISABLED:' + t;
+					}
+				}
+			}
+			return 'NOT_FOUND';
+		})()`, deepQueryJS), &diag))
+		lastDoneDiag = diag
+		if strings.HasPrefix(diag, "CLICKED:") {
 			doneClicked = true
+			logf("已點擊發布/儲存按鈕 (" + diag + ")")
 			break
 		}
-		time.Sleep(600 * time.Millisecond)
+		time.Sleep(1 * time.Second)
 	}
 	if !doneClicked {
-		return "", "", "", fmt.Errorf("點擊發布/儲存按鈕失敗（#done-button 無法點擊）")
+		var errHint string
+		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
+			%s
+			const e = deepQuery(document, '.error-short, #error-message, ytcp-uploads-dialog .error');
+			return (e && e.innerText && e.innerText.trim()) || '';
+		})()`, deepQueryJS), &errHint))
+		return "", "", "", fmt.Errorf("點擊發布/儲存按鈕失敗（狀態：%s | 提示：%s）", lastDoneDiag, errHint)
 	}
 	time.Sleep(3 * time.Second)
 
