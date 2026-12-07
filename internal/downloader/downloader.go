@@ -10,6 +10,7 @@ package downloader
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,25 +32,26 @@ var (
 
 // Result 封裝單一連結下載完成後的結果資訊。
 type Result struct {
-	Title         string // 影片原始標題（用於後續上傳 YouTube）
-	FilePath      string // 下載並合併完成後的本機檔案絕對路徑
-	ThumbnailPath string // 若有啟用 WriteThumbnail，對應的縮圖檔案路徑
-	Description   string // 影片說明（保留欄位）
+	Title         string   // 影片原始標題（用於後續上傳 YouTube）
+	FilePath      string   // 下載並合併完成後的本機檔案絕對路徑
+	ThumbnailPath string   // 若有啟用 WriteThumbnail，對應的縮圖檔案路徑
+	Description   string   // 影片原始說明（作為上傳時未填自訂說明的預設值）
+	Tags          []string // 影片原始標籤（作為上傳時未填自訂標籤的預設值）
 }
 
 // Options 定義呼叫 Download 所需的下載參數與進度/日誌回呼。
 type Options struct {
-	URL            string                                               // 來源影音網址
-	OutputDir      string                                               // 儲存目標資料夾
-	Format         models.OutputFormat                                  // 指定畫質或純音訊格式
-	FFmpegPath     string                                               // 手動指定的 FFmpeg 路徑（可留空）
-	YtDlpPath      string                                               // 手動指定的 yt-dlp 路徑（可留空）
-	AppBinDir      string                                               // 應用專屬外部工具目錄
-	CookiesBrowser string                                               // 讀取 Cookies 的瀏覽器名稱（chrome/edge/firefox 等）
-	CookiesFile    string                                               // Netscape 格式 cookies.txt 檔案路徑
-	WriteThumbnail bool                                                 // 是否同步下載封面縮圖（音訊轉 MP4 上傳時使用）
-	OnProgress     func(percent float64, speed, eta, phase string)      // 即時進度回呼
-	OnLog          func(string)                                         // 即時日誌回呼
+	URL            string                                          // 來源影音網址
+	OutputDir      string                                          // 儲存目標資料夾
+	Format         models.OutputFormat                             // 指定畫質或純音訊格式
+	FFmpegPath     string                                          // 手動指定的 FFmpeg 路徑（可留空）
+	YtDlpPath      string                                          // 手動指定的 yt-dlp 路徑（可留空）
+	AppBinDir      string                                          // 應用專屬外部工具目錄
+	CookiesBrowser string                                          // 讀取 Cookies 的瀏覽器名稱（chrome/edge/firefox 等）
+	CookiesFile    string                                          // Netscape 格式 cookies.txt 檔案路徑
+	WriteThumbnail bool                                            // 是否同步下載封面縮圖（音訊轉 MP4 上傳時使用）
+	OnProgress     func(percent float64, speed, eta, phase string) // 即時進度回呼
+	OnLog          func(string)                                    // 即時日誌回呼
 }
 
 // BuildArgs 依據 Options 與偵測到的 FFmpeg 路徑，組合完整的 yt-dlp 命令列參數。
@@ -66,6 +68,8 @@ func BuildArgs(o Options, ffmpegBin string) []string {
 		"--socket-timeout", "30",
 		"--progress-template", "download:__TR_PROG__|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
 		"--print", "before_dl:__TR_TITLE__%(title)s",
+		"--print", "before_dl:__TR_DESC_JSON__%(description)j",
+		"--print", "before_dl:__TR_TAGS_JSON__%(tags)j",
 		"--print", "after_move:__TR_FILE__%(filepath)s",
 		"-o", outTmpl,
 	}
@@ -172,9 +176,11 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 	}
 
 	var (
-		title     string
-		finalFile string
-		lastErr   string
+		title       string
+		description string
+		tags        []string
+		finalFile   string
+		lastErr     string
 	)
 
 	// 另開 goroutine 非同步排空 stderr，防止 Pipe 緩衝區寫滿導致 yt-dlp 死鎖
@@ -198,7 +204,7 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 
 	sc := bufio.NewScanner(stdout)
 	buf := make([]byte, 0, 64*1024)
-	sc.Buffer(buf, 512*1024)
+	sc.Buffer(buf, 2*1024*1024) // 放大緩衝以容納較長的原始影片說明 JSON
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -206,6 +212,22 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 		}
 		if strings.HasPrefix(line, "__TR_TITLE__") {
 			title = strings.TrimSpace(strings.TrimPrefix(line, "__TR_TITLE__"))
+			continue
+		}
+		if strings.HasPrefix(line, "__TR_DESC_JSON__") {
+			rawJSON := strings.TrimSpace(strings.TrimPrefix(line, "__TR_DESC_JSON__"))
+			var parsed string
+			if err := json.Unmarshal([]byte(rawJSON), &parsed); err == nil {
+				description = strings.TrimSpace(parsed)
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "__TR_TAGS_JSON__") {
+			rawJSON := strings.TrimSpace(strings.TrimPrefix(line, "__TR_TAGS_JSON__"))
+			var parsed []string
+			if err := json.Unmarshal([]byte(rawJSON), &parsed); err == nil && len(parsed) > 0 {
+				tags = parsed
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "__TR_FILE__") {
@@ -268,6 +290,8 @@ func Download(ctx context.Context, o Options) (*Result, error) {
 		Title:         title,
 		FilePath:      finalFile,
 		ThumbnailPath: thumb,
+		Description:   description,
+		Tags:          tags,
 	}, nil
 }
 

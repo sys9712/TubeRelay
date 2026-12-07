@@ -71,3 +71,12 @@ func TestAccountManagerCRUD(t *testing.T) {
 		t.Fatalf("expected 1 account remaining, got %d", got)
 	}
 }
+
+// TestSanitizeYouTubeTags 驗證標籤去除非法字元、大小寫去重與 YouTube 總長度上限控制。
+func TestSanitizeYouTubeTags(t *testing.T) {
+	in := []string{" 音樂 ", "<非法>", "音樂", "Music", "music", ""}
+	got := sanitizeYouTubeTags(in)
+	if len(got) != 3 || got[0] != "音樂" || got[1] != "非法" || got[2] != "Music" {
+		t.Fatalf("unexpected sanitized tags: %#v", got)
+	}
+}

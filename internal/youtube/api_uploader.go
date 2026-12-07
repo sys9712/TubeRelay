@@ -50,29 +50,88 @@ func openURLInBrowser(u string) {
 	}
 }
 
-// loadOAuthConfig 讀取使用者從 Google Cloud Console 下載的桌面應用程式憑證 client_secrets.json。
-func loadOAuthConfig(clientSecretsPath string) (*oauth2.Config, error) {
+// loadOAuthConfig 讀取使用者從 Google Cloud Console 下載的桌面應用程式憑證 client_secrets.json，同時回傳原始位元組供封存副本使用。
+func loadOAuthConfig(clientSecretsPath string) (*oauth2.Config, []byte, error) {
 	if strings.TrimSpace(clientSecretsPath) == "" {
-		return nil, fmt.Errorf("尚未匯入 Google OAuth client_secrets.json 憑證檔")
+		return nil, nil, fmt.Errorf("尚未匯入 Google OAuth client_secrets.json 憑證檔")
 	}
 	raw, err := os.ReadFile(clientSecretsPath)
 	if err != nil {
-		return nil, fmt.Errorf("無法讀取 client_secrets.json：%w", err)
+		return nil, nil, fmt.Errorf("無法讀取 client_secrets.json：%w", err)
 	}
 	cfg, err := google.ConfigFromJSON(raw, youtubeScopes...)
 	if err != nil {
-		return nil, fmt.Errorf("client_secrets.json 格式錯誤：%w", err)
+		return nil, nil, fmt.Errorf("client_secrets.json 格式錯誤：%w", err)
 	}
-	return cfg, nil
+	return cfg, raw, nil
+}
+
+// extractProjectID 從 client_secrets.json 原始內容擷取 Google Cloud 專案 ID（供帳號列表辨識各憑證所屬專案）。
+func extractProjectID(raw []byte) string {
+	var parsed struct {
+		Installed struct {
+			ProjectID string `json:"project_id"`
+		} `json:"installed"`
+		Web struct {
+			ProjectID string `json:"project_id"`
+		} `json:"web"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+	if parsed.Installed.ProjectID != "" {
+		return parsed.Installed.ProjectID
+	}
+	return parsed.Web.ProjectID
+}
+
+// sanitizeYouTubeTags 依 YouTube Data API v3 規範清理標籤：移除非法字元 (< >)、去重、
+// 並確保總長度不超過 480 字元（YouTube 官方上限 500 字元，超過會導致整批標籤被拒絕）。
+func sanitizeYouTubeTags(tags []string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	totalLen := 0
+	for _, raw := range tags {
+		t := strings.TrimSpace(strings.NewReplacer("<", "", ">", "", "\r", "", "\n", " ").Replace(raw))
+		if t == "" {
+			continue
+		}
+		key := strings.ToLower(t)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		// YouTube 計算含逗號與引號的總長度，保守加 3 字元緩衝
+		addLen := len([]rune(t)) + 3
+		if totalLen+addLen > 480 {
+			break
+		}
+		seen[key] = struct{}{}
+		out = append(out, t)
+		totalLen += addLen
+	}
+	return out
 }
 
 // AuthorizeAPIAccount 執行一次性本機 Loopback OAuth 2.0 授權握手（無常駐伺服器），
-// 取得 Refresh Token 並寫入 `~/.config/TubeRelay/tokens/<AccountID>.json`。
+// 取得 Refresh Token 寫入 `tokens/<AccountID>.json`，並自動封存一份專屬憑證副本
+// `tokens/<AccountID>_client_secrets.json`（支援 N 個 API 帳號各自對應獨立的 Google Cloud 憑證檔）。
 func (m *AccountManager) AuthorizeAPIAccount(
 	ctx context.Context,
 	clientSecretsPath, customLabel, existingAccountID string,
 ) (models.YouTubeAccount, error) {
-	oauthCfg, err := loadOAuthConfig(clientSecretsPath)
+	// 若是重新登入既有帳號且未提供新路徑，自動沿用該帳號已封存的專屬憑證檔
+	effectiveSecretsPath := strings.TrimSpace(clientSecretsPath)
+	if effectiveSecretsPath == "" && existingAccountID != "" {
+		if existing, ok := m.GetAccount(existingAccountID); ok {
+			if archived := m.ClientSecretsPath(*existing); archived != "" {
+				if _, err := os.Stat(archived); err == nil {
+					effectiveSecretsPath = archived
+				}
+			}
+		}
+	}
+
+	oauthCfg, rawSecrets, err := loadOAuthConfig(effectiveSecretsPath)
 	if err != nil {
 		return models.YouTubeAccount{}, err
 	}
@@ -158,13 +217,16 @@ func (m *AccountManager) AuthorizeAPIAccount(
 	}
 	if target.AccountID == "" {
 		target = models.YouTubeAccount{
-			AccountID:     newID(6),
-			TokenFilename: "",
-			AuthMode:      "api",
+			AccountID: newID(6),
+			AuthMode:  "api",
 		}
 		target.TokenFilename = target.AccountID + ".json"
 	}
 	target.AuthMode = "api"
+	target.ClientSecretsFilename = target.AccountID + "_client_secrets.json"
+	if pid := extractProjectID(rawSecrets); pid != "" {
+		target.ClientProjectID = pid
+	}
 	if channelID != "" {
 		target.ChannelID = channelID
 	}
@@ -173,6 +235,11 @@ func (m *AccountManager) AuthorizeAPIAccount(
 	}
 	if strings.TrimSpace(customLabel) != "" {
 		target.CustomLabel = strings.TrimSpace(customLabel)
+	}
+
+	// 將當次使用的 client_secrets.json 封存為該帳號專屬副本（權限 0600），之後不依賴外部原檔
+	if err := os.WriteFile(m.ClientSecretsPath(target), rawSecrets, 0o600); err != nil {
+		return models.YouTubeAccount{}, fmt.Errorf("封存帳號專屬憑證檔失敗：%w", err)
 	}
 
 	tokBytes, err := json.MarshalIndent(tok, "", "  ")
@@ -221,18 +288,27 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 }
 
 // uploadViaOfficialAPI 透過官方 YouTube Data API v3 (`videos.insert`) 以 4MB 分塊上傳影片，
-// 自動處理 Access Token 續期與回寫，完成後回傳 (videoID, watchURL, finalTitle, error)。
+// 優先使用該帳號專屬封存的 client_secrets.json（找不到才退回全域路徑），自動處理 Token 續期、
+// 說明與標籤（含原影片 fallback 與長度淨化），完成後回傳 (videoID, watchURL, finalTitle, error)。
 func uploadViaOfficialAPI(
 	ctx context.Context,
 	mgr *AccountManager,
 	acc models.YouTubeAccount,
-	clientSecretsPath, videoPath string,
+	fallbackSecretsPath, videoPath string,
 	opts models.UploadOptions,
 	fallbackTitle, fallbackDesc string,
+	fallbackTags []string,
 	onProgress func(float64, string),
 	onLog func(string),
 ) (string, string, string, error) {
-	oauthCfg, err := loadOAuthConfig(clientSecretsPath)
+	secretsPath := mgr.ClientSecretsPath(acc)
+	if secretsPath == "" {
+		secretsPath = fallbackSecretsPath
+	} else if _, err := os.Stat(secretsPath); err != nil {
+		secretsPath = fallbackSecretsPath
+	}
+
+	oauthCfg, _, err := loadOAuthConfig(secretsPath)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -288,6 +364,17 @@ func uploadViaOfficialAPI(
 	if desc == "" {
 		desc = strings.TrimSpace(fallbackDesc)
 	}
+	// YouTube 說明上限為 5000 字元
+	if len([]rune(desc)) > 5000 {
+		desc = string([]rune(desc)[:5000])
+	}
+
+	rawTags := opts.Tags
+	if len(rawTags) == 0 {
+		rawTags = fallbackTags
+	}
+	tags := sanitizeYouTubeTags(rawTags)
+
 	catID := opts.CategoryID
 	if catID == "" {
 		catID = "22"
@@ -302,7 +389,7 @@ func uploadViaOfficialAPI(
 			Title:       title,
 			Description: desc,
 			CategoryId:  catID,
-			Tags:        opts.Tags,
+			Tags:        tags,
 		},
 		Status: &yt.VideoStatus{
 			PrivacyStatus:           priv,
@@ -311,7 +398,7 @@ func uploadViaOfficialAPI(
 	}
 
 	if onLog != nil {
-		onLog(fmt.Sprintf("[YouTube API] 開始背景上傳：%s（%s）", title, priv))
+		onLog(fmt.Sprintf("[YouTube API] 開始背景上傳：%s（%s｜說明 %d 字｜標籤 %d 個）", title, priv, len([]rune(desc)), len(tags)))
 	}
 
 	pr := &progressReader{

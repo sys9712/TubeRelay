@@ -80,9 +80,11 @@
             <button class="btn primary" id="btn-enqueue" disabled title="正在檢查 yt-dlp 與 FFmpeg 安裝狀態...">檢查工具中...</button>
           </div>
 
-          <div class="row gap-8 mt-8">
-            <label class="inline-label">YouTube 標籤 (Tags)</label>
-            <input type="text" id="dl-tags" class="flex-1" placeholder="以逗號分隔多個標籤，例如：動物, 療癒, 備份（支援全形/半形逗號，留空沿用設定預設值）" />
+          <div class="row wrap gap-8 mt-8">
+            <label class="inline-label">標籤 (Tags)</label>
+            <input type="text" id="dl-tags" class="flex-1" placeholder="逗號分隔（留空自動沿用設定預設值或原影片標籤）" />
+            <label class="inline-label">影片說明</label>
+            <input type="text" id="dl-desc" class="flex-1" placeholder="選填（留空自動沿用設定預設值或原影片說明）" />
           </div>
         </div>
 
@@ -192,6 +194,7 @@
           <div class="card-header"><span>YouTube 帳號管理（支援多帳號切換）</span></div>
           <p class="hint">
             • <strong>官方 API 模式（推薦純背景）</strong>：免費（每日 100 支影片獨立上傳配額）、免信用卡，授權一次後 100% 純網路背景上傳，絕不跳 Google 網頁驗證。<br/>
+            • <strong>多組憑證檔獨立保存</strong>：每個 API 帳號授權時會自動將該次使用的 <code>client_secrets.json</code> 複製封存至本機專屬設定區；日後更換憑證檔登入新帳號，完全不影響先前已登入的帳號！<br/>
             • <strong>瀏覽器模式（免 Google Cloud）</strong>：直接開啟本機 Chrome / Edge 登入 YouTube Studio 進行上傳。
           </p>
           <div class="row wrap gap-8 mb-10">
@@ -206,12 +209,12 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width:120px">驗證模式</th>
-                  <th style="width:140px">備註標籤</th>
+                  <th style="width:170px">驗證模式 / 專案</th>
+                  <th style="width:130px">備註標籤</th>
                   <th>YouTube 頻道名稱</th>
-                  <th style="width:210px">Channel ID</th>
-                  <th style="width:80px">預設</th>
-                  <th style="width:90px">狀態</th>
+                  <th style="width:200px">Channel ID</th>
+                  <th style="width:72px">預設</th>
+                  <th style="width:80px">狀態</th>
                 </tr>
               </thead>
               <tbody id="accounts-tbody"></tbody>
@@ -220,9 +223,9 @@
         </div>
 
         <div class="card">
-          <div class="card-header"><span>官方 API 憑證檔（client_secrets.json）</span></div>
+          <div class="card-header"><span>目前待授權的官方 API 憑證檔（client_secrets.json）</span></div>
           <div class="row gap-8">
-            <input type="text" id="acc-secrets-path" class="flex-1 readonly-path" readonly placeholder="請點右側匯入 Google Cloud Console 下載的 client_secrets.json..." />
+            <input type="text" id="acc-secrets-path" class="flex-1 readonly-path" readonly placeholder="匯入 client_secrets.json 後按「官方 API 授權登入」即會自動封存給該帳號（可隨時換檔登入下一個帳號）..." />
             <button class="btn" id="btn-pick-secrets">匯入 client_secrets.json</button>
             <button class="btn sm" id="btn-clear-secrets">清除</button>
           </div>

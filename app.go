@@ -239,10 +239,14 @@ func (a *App) LoginBrowserAccount(customLabel, existingAccountID string) (models
 	return acc, err
 }
 
-// LoginAPIAccount 啟動標準 OAuth 2.0 授權流程（搭配 client_secrets.json），取得 YouTube Data API v3 Token。
-func (a *App) LoginAPIAccount(customLabel, existingAccountID string) (models.YouTubeAccount, error) {
-	s := a.cfg.Get()
-	acc, err := a.accounts.AuthorizeAPIAccount(a.ctx, s.ClientSecretsPath, customLabel, existingAccountID)
+// LoginAPIAccount 啟動標準 OAuth 2.0 授權流程（搭配指定或全域 client_secrets.json），
+// 取得 YouTube Data API v3 Token 並自動為該帳號封存一份專屬憑證副本（支援 N 帳號對應 N 份憑證）。
+func (a *App) LoginAPIAccount(customLabel, existingAccountID, clientSecretsPath string) (models.YouTubeAccount, error) {
+	secretsPath := strings.TrimSpace(clientSecretsPath)
+	if secretsPath == "" {
+		secretsPath = a.cfg.Get().ClientSecretsPath
+	}
+	acc, err := a.accounts.AuthorizeAPIAccount(a.ctx, secretsPath, customLabel, existingAccountID)
 	if err == nil && a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
 	}
@@ -307,6 +311,7 @@ type BatchEnqueueRequest struct {
 	AccountID     string `json:"account_id"`     // 指定上傳的 YouTube 帳號 ID
 	PrivacyStatus string `json:"privacy_status"` // 上傳隱私權（private / unlisted / public）
 	TagsRaw       string `json:"tags_raw"`       // 逗號分隔的影片標籤
+	Description   string `json:"description"`    // 影片說明（留空沿用設定預設值或原影片說明）
 }
 
 // EnqueueBatch 解析多行連結文字，驗證必要參數與外部工具（yt-dlp / FFmpeg）後逐一建立任務加入背景下載佇列，回傳成功加入的任務數。
@@ -337,6 +342,10 @@ func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
 		outDir = s.OutputDir
 	}
 	tags := parseTags(req.TagsRaw, s.DefaultTags)
+	desc := strings.TrimSpace(req.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(s.DefaultDescription)
+	}
 	priv := req.PrivacyStatus
 	if priv == "" {
 		priv = s.DefaultPrivacy
@@ -350,7 +359,7 @@ func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
 			UploadOptions: models.UploadOptions{
 				Enabled:       req.AutoUpload,
 				AccountID:     req.AccountID,
-				Description:   s.DefaultDescription,
+				Description:   desc,
 				Tags:          tags,
 				PrivacyStatus: priv,
 				CategoryID:    s.DefaultCategoryID,

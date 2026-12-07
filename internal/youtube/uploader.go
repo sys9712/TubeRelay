@@ -26,6 +26,7 @@ func UploadVideo(
 	videoPath string,
 	opts models.UploadOptions,
 	fallbackTitle, fallbackDesc string,
+	fallbackTags []string,
 	onProgress func(float64, string),
 	onLog func(string),
 ) (*UploadResult, error) {
@@ -55,6 +56,7 @@ func UploadVideo(
 			opts,
 			fallbackTitle,
 			fallbackDesc,
+			fallbackTags,
 			settings.BrowserExecutablePath,
 			settings.BrowserHeadless,
 			onProgress,
@@ -70,6 +72,7 @@ func UploadVideo(
 			opts,
 			fallbackTitle,
 			fallbackDesc,
+			fallbackTags,
 			onProgress,
 			onLog,
 		)

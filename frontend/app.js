@@ -90,6 +90,7 @@ function syncAutoUploadUI() {
   $("dl-account").disabled = !checked;
   $("dl-privacy").disabled = !checked;
   $("dl-tags").disabled = !checked;
+  $("dl-desc").disabled = !checked;
 }
 
 $("dl-auto-upload").addEventListener("change", () => {
@@ -158,8 +159,11 @@ function renderAccounts(accounts) {
       state.selectedAccountId = acc.account_id;
       renderAccounts(state.accounts);
     });
+    const modeDisplay = acc.auth_mode === "browser"
+      ? "瀏覽器 (免 API)"
+      : `官方 API${acc.client_project_id ? ` (${escapeHtml(acc.client_project_id)})` : ""}`;
     tr.innerHTML = `
-      <td>${acc.auth_mode === "browser" ? "瀏覽器 (免 API)" : "官方 API"}</td>
+      <td title="${modeDisplay}">${modeDisplay}</td>
       <td>${escapeHtml(acc.custom_label || "—")}</td>
       <td>${escapeHtml(acc.channel_title)}</td>
       <td>${escapeHtml(acc.channel_id || "—")}</td>
@@ -360,6 +364,7 @@ async function loadSettings() {
   state.settings = s;
   $("dl-output-dir").value = s.output_dir;
   $("dl-tags").value = s.default_tags || "";
+  $("dl-desc").value = s.default_description || "";
   $("dl-privacy").value = s.default_privacy || "private";
   $("local-out-dir").value = s.output_dir;
   $("local-privacy").value = s.default_privacy || "private";
@@ -530,6 +535,7 @@ $("btn-enqueue").onclick = async () => {
       account_id: $("dl-account").value,
       privacy_status: $("dl-privacy").value,
       tags_raw: $("dl-tags").value,
+      description: $("dl-desc").value,
     });
     $("url-input").value = "";
     updateUrlCount();
@@ -653,6 +659,20 @@ function showModal({ title, message, showInput = false, defaultValue = "", dange
 
 async function runLogin(mode, existingId = "") {
   let label = "";
+  let secretsPath = "";
+  if (mode === "api" && !existingId) {
+    secretsPath = $("acc-secrets-path").value.trim();
+    if (!secretsPath) {
+      const picked = await App().SelectJSONFile("選擇此帳號要使用的 Google OAuth client_secrets.json");
+      if (!picked) return;
+      secretsPath = picked;
+      $("acc-secrets-path").value = picked;
+      if (state.settings) {
+        state.settings.client_secrets_path = picked;
+        await App().SaveSettings(state.settings);
+      }
+    }
+  }
   if (!existingId) {
     const entered = await showModal({
       title: mode === "api" ? "官方 API 授權登入" : "瀏覽器登入 YouTube 帳號",
@@ -668,9 +688,9 @@ async function runLogin(mode, existingId = "") {
   showToast(mode === "api" ? "請在瀏覽器完成 Google OAuth 授權..." : "請在開啟的瀏覽器登入 YouTube Studio...", 5000);
   try {
     const acc = mode === "api"
-      ? await App().LoginAPIAccount(label, existingId)
+      ? await App().LoginAPIAccount(label, existingId, secretsPath)
       : await App().LoginBrowserAccount(label, existingId);
-    showToast(`登入成功：${acc.channel_title}`);
+    showToast(`登入成功：${acc.channel_title}（已自動封存專屬憑證）`);
     renderAccounts(await App().ListAccounts());
   } catch (e) {
     showToast(String(e), 5500);
@@ -810,6 +830,7 @@ $("btn-save-settings").onclick = async () => {
   state.settings = next;
   if (!$("dl-output-dir").value.trim()) $("dl-output-dir").value = next.output_dir;
   if (!$("dl-tags").value.trim() && next.default_tags) $("dl-tags").value = next.default_tags;
+  if (!$("dl-desc").value.trim() && next.default_description) $("dl-desc").value = next.default_description;
   await refreshStatusBar();
   await checkYtDlpVersion(false);
   showToast("設定已儲存");

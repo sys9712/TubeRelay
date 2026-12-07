@@ -61,15 +61,17 @@ const (
 //   - "api"：官方 Google OAuth 2.0（憑證存於 tokens/<TokenFilename>）
 //   - "browser"：Chrome DevTools Protocol 獨立瀏覽器設定檔（存於 ProfileDir）
 type YouTubeAccount struct {
-	AccountID     string `json:"account_id"`     // 內部唯一帳號識別碼
-	ChannelID     string `json:"channel_id"`     // YouTube 頻道 ID（UC 開頭）
-	ChannelTitle  string `json:"channel_title"`  // YouTube 頻道名稱
-	CustomLabel   string `json:"custom_label"`   // 使用者自訂的備註標籤（例如：主頻道、備份帳）
-	TokenFilename string `json:"token_filename"` // API 模式下的 OAuth Token 檔名
-	IsDefault     bool   `json:"is_default"`     // 是否為預設上傳帳號
-	AuthMode      string `json:"auth_mode"`      // 驗證模式："api" 或 "browser"
-	ProfileDir    string `json:"profile_dir"`    // 瀏覽器模式下的獨立 Profile 資料夾路徑
-	Ready         bool   `json:"ready"`          // 執行期計算：Token 或 Profile 是否完整可用
+	AccountID             string `json:"account_id"`              // 內部唯一帳號識別碼
+	ChannelID             string `json:"channel_id"`              // YouTube 頻道 ID（UC 開頭）
+	ChannelTitle          string `json:"channel_title"`           // YouTube 頻道名稱
+	CustomLabel           string `json:"custom_label"`            // 使用者自訂的備註標籤（例如：主頻道、備份帳）
+	TokenFilename         string `json:"token_filename"`          // API 模式下的 OAuth Token 檔名
+	ClientSecretsFilename string `json:"client_secrets_filename"` // API 模式下封存於 tokens/ 的專屬 client_secrets.json 檔名
+	ClientProjectID       string `json:"client_project_id"`       // 從專屬 client_secrets.json 解析出的 Google Cloud 專案 ID
+	IsDefault             bool   `json:"is_default"`              // 是否為預設上傳帳號
+	AuthMode              string `json:"auth_mode"`               // 驗證模式："api" 或 "browser"
+	ProfileDir            string `json:"profile_dir"`             // 瀏覽器模式下的獨立 Profile 資料夾路徑
+	Ready                 bool   `json:"ready"`                   // 執行期計算：Token 或 Profile 是否完整可用
 }
 
 // DisplayName 組合用於下拉選單與提示訊息的可讀名稱，含模式前綴標籤。

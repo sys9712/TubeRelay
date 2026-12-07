@@ -268,7 +268,9 @@ func uploadViaBrowserCDP(
 	ctx context.Context,
 	profileDir, channelID, videoPath string,
 	opts models.UploadOptions,
-	fallbackTitle, fallbackDesc, configuredBrowser string,
+	fallbackTitle, fallbackDesc string,
+	fallbackTags []string,
+	configuredBrowser string,
 	headless bool,
 	onProgress func(float64, string),
 	onLog func(string),
@@ -300,6 +302,11 @@ func uploadViaBrowserCDP(
 	desc := strings.TrimSpace(opts.Description)
 	if desc == "" {
 		desc = strings.TrimSpace(fallbackDesc)
+	}
+	if len(opts.Tags) == 0 && len(fallbackTags) > 0 {
+		opts.Tags = sanitizeYouTubeTags(fallbackTags)
+	} else {
+		opts.Tags = sanitizeYouTubeTags(opts.Tags)
 	}
 
 	logf(fmt.Sprintf("啟動本機瀏覽器 Profile（headless=%v）...", headless))

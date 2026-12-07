@@ -80,6 +80,14 @@ func (m *AccountManager) TokenPath(acc models.YouTubeAccount) string {
 	return filepath.Join(m.cfg.TokensDir, name)
 }
 
+// ClientSecretsPath 回傳指定帳號封存於 tokens/ 的專屬 client_secrets.json 路徑；若該帳號尚未封存則回傳空字串。
+func (m *AccountManager) ClientSecretsPath(acc models.YouTubeAccount) string {
+	if strings.TrimSpace(acc.ClientSecretsFilename) == "" {
+		return ""
+	}
+	return filepath.Join(m.cfg.TokensDir, acc.ClientSecretsFilename)
+}
+
 // ProfilePath 計算指定帳號的獨立瀏覽器 Profile 資料夾完整路徑。
 func (m *AccountManager) ProfilePath(acc models.YouTubeAccount) string {
 	if acc.ProfileDir != "" {
@@ -168,7 +176,7 @@ func (m *AccountManager) RenameAccount(accountID, customLabel string) error {
 	return fmt.Errorf("找不到帳號：%s", accountID)
 }
 
-// RemoveAccount 移除指定帳號，同步刪除對應的瀏覽器 Profile 目錄或 OAuth Token 檔案；
+// RemoveAccount 移除指定帳號，同步刪除對應的瀏覽器 Profile 目錄或 OAuth Token 與專屬憑證副本；
 // 若移除的是預設帳號，會自動將剩餘清單的第一個帳號遞補為預設。
 func (m *AccountManager) RemoveAccount(accountID string) error {
 	m.mu.Lock()
@@ -191,6 +199,9 @@ func (m *AccountManager) RemoveAccount(accountID string) error {
 		_ = os.RemoveAll(m.ProfilePath(*removed))
 	} else {
 		_ = os.Remove(m.TokenPath(*removed))
+		if secPath := m.ClientSecretsPath(*removed); secPath != "" {
+			_ = os.Remove(secPath)
+		}
 	}
 	if removed.IsDefault && len(remaining) > 0 {
 		remaining[0].IsDefault = true

@@ -260,6 +260,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 
 	settings := m.cfg.Get()
 	var desc string
+	var dlTags []string
 
 	if task.SourceLocalFile != "" {
 		// 分支 A：本機影音檔案轉檔 / 直接上傳
@@ -331,6 +332,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 		task.OutputPath = dlRes.FilePath
 		task.ThumbnailPath = dlRes.ThumbnailPath
 		desc = dlRes.Description
+		dlTags = dlRes.Tags
 		m.update(taskID, func(t *models.MediaTask) {
 			t.Title = task.Title
 			t.OutputPath = task.OutputPath
@@ -378,6 +380,7 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 			task.UploadOptions,
 			task.Title,
 			desc,
+			dlTags,
 			func(pct float64, statusText string) {
 				m.update(taskID, func(t *models.MediaTask) {
 					t.Progress = pct
