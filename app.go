@@ -309,8 +309,20 @@ type BatchEnqueueRequest struct {
 	TagsRaw       string `json:"tags_raw"`       // 逗號分隔的影片標籤
 }
 
-// EnqueueBatch 解析多行連結文字，驗證必要參數後逐一建立任務加入背景下載佇列，回傳成功加入的任務數。
+// EnqueueBatch 解析多行連結文字，驗證必要參數與外部工具（yt-dlp / FFmpeg）後逐一建立任務加入背景下載佇列，回傳成功加入的任務數。
 func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
+	st := a.GetBinaryStatus()
+	var missing []string
+	if !st.YtDlpFound {
+		missing = append(missing, "yt-dlp")
+	}
+	if !st.FFmpegFound {
+		missing = append(missing, "FFmpeg")
+	}
+	if len(missing) > 0 {
+		return 0, fmt.Errorf("尚未安裝 %s，請先於「設定」完成安裝後再開始", strings.Join(missing, " 與 "))
+	}
+
 	urls := queue.ExtractURLs(req.RawText)
 	if len(urls) == 0 {
 		return 0, fmt.Errorf("請先貼上至少一個有效的 http:// 或 https:// 影音連結")
@@ -363,8 +375,11 @@ type LocalTaskRequest struct {
 	MadeForKids   bool   `json:"made_for_kids"`  // 是否為兒童專屬內容
 }
 
-// EnqueueLocalTask 驗證本機檔案存在後，建立本機轉檔/上傳任務加入佇列。
+// EnqueueLocalTask 驗證 FFmpeg 與本機檔案存在後，建立本機轉檔/上傳任務加入佇列。
 func (a *App) EnqueueLocalTask(req LocalTaskRequest) error {
+	if !a.GetBinaryStatus().FFmpegFound {
+		return fmt.Errorf("尚未安裝 FFmpeg，請先於「設定」完成安裝後再執行本機轉檔/上傳")
+	}
 	if _, err := os.Stat(req.SourceFile); err != nil {
 		return fmt.Errorf("找不到指定的本機檔案：%s", req.SourceFile)
 	}

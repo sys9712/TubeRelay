@@ -283,18 +283,48 @@ function renderQueue() {
   $("queue-summary").textContent = `目前佇列：${state.taskOrder.length} 項（進行中 ${active} / 已完成 ${done}）`;
 }
 
-// --- Settings & Binaries ---
+// --- 設定與外部工具狀態檢查 ---
+// refreshBinaryStatus 查詢後端 yt-dlp / FFmpeg / 瀏覽器偵測狀態，並同步鎖定或解鎖「加入佇列並開始」按鈕
 async function refreshBinaryStatus() {
   const st = await App().GetBinaryStatus();
   const box = $("bin-status-box");
   const ytLabel = st.yt_dlp_found
     ? `就緒${st.yt_dlp_version ? " (" + st.yt_dlp_version + ")" : ""}`
-    : "未安裝（下載時自動取得）";
+    : "未安裝";
   box.innerHTML = `
     <span class="pill ${st.yt_dlp_found ? "ok" : "warn"}">yt-dlp：${escapeHtml(ytLabel)}</span>
-    <span class="pill ${st.ffmpeg_found ? "ok" : "warn"}">FFmpeg：${st.ffmpeg_found ? "就緒" : "未偵測"}</span>
+    <span class="pill ${st.ffmpeg_found ? "ok" : "warn"}">FFmpeg：${st.ffmpeg_found ? "就緒" : "未安裝"}</span>
     <span class="pill ${st.browser_found ? "ok" : "warn"}">Chrome/Edge：${st.browser_found ? "就緒" : "未偵測"}</span>
   `;
+
+  // 若尚未安裝 yt-dlp 或 FFmpeg，停用「加入佇列並開始」按鈕並顯示缺少項目
+  const missing = [];
+  if (!st.yt_dlp_found) missing.push("yt-dlp");
+  if (!st.ffmpeg_found) missing.push("FFmpeg");
+
+  const enqueueBtn = $("btn-enqueue");
+  if (missing.length > 0) {
+    enqueueBtn.disabled = true;
+    enqueueBtn.textContent = `缺少 ${missing.join(" / ")}（不可使用）`;
+    enqueueBtn.title = `請先等待自動安裝完成，或至「設定」安裝 ${missing.join(" 與 ")}`;
+  } else {
+    enqueueBtn.disabled = false;
+    enqueueBtn.textContent = "加入佇列並開始";
+    enqueueBtn.title = "";
+  }
+
+  // 本機轉檔 / 上傳同樣需要 FFmpeg
+  const localBtn = $("btn-submit-local");
+  if (!st.ffmpeg_found) {
+    localBtn.disabled = true;
+    localBtn.textContent = "缺少 FFmpeg（不可使用）";
+    localBtn.title = "請先等待自動安裝完成，或至「設定」安裝 FFmpeg";
+  } else {
+    localBtn.disabled = false;
+    localBtn.textContent = "加入任務佇列執行";
+    localBtn.title = "";
+  }
+
   return st;
 }
 
