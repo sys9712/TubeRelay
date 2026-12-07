@@ -340,15 +340,39 @@ def upload_video_via_browser(
             page.goto(upload_url, wait_until="domcontentloaded", timeout=60_000)
             _check_cancel()
 
-            # Wait up to 15s for YouTube Studio SPA to load either file input or #create-icon
-            deadline = time.monotonic() + 15.0
+            # Wait for YouTube Studio SPA to load file input or #create-icon; handle identity verification cleanly
+            wait_seconds = 20.0 if headless else 120.0
+            deadline = time.monotonic() + wait_seconds
+            notified_verify = False
             file_input = page.locator('input[type="file"][name="Filedata"], input[type="file"]').first
             while time.monotonic() < deadline:
                 _check_cancel()
-                if "accounts.google.com" in (page.url or ""):
-                    raise BrowserUploadError(
-                        "此帳號的瀏覽器登入階段已失效，請至「YouTube 帳號管理」點選「重新登入選取帳號」。"
-                    )
+                current_url = (page.url or "").lower()
+                needs_verify = "accounts.google.com" in current_url or "reauth" in current_url
+                if not needs_verify:
+                    try:
+                        verify_loc = page.locator(
+                            'text=/驗證您的身分|Verify it.?s you|確認這是您本人|Proceed to verify/i'
+                        ).first
+                        if verify_loc.count() > 0 and verify_loc.is_visible():
+                            needs_verify = True
+                    except Exception:
+                        pass
+
+                if needs_verify:
+                    if headless:
+                        raise BrowserUploadError(
+                            "YouTube 要求「驗證您的身分」，無頭背景模式無法手動驗證。\n"
+                            "請到「設定」取消勾選無頭模式再試一次，或改用「官方 API 模式」（完全免費、純背景上傳且不會跳身分驗證）。"
+                        )
+                    if not notified_verify:
+                        _log("偵測到 YouTube「驗證您的身分」畫面，請在開啟的瀏覽器視窗完成驗證，完成後將自動繼續上傳...")
+                        if progress_callback:
+                            progress_callback(5.0, "等待您於瀏覽器完成身分驗證...")
+                        notified_verify = True
+                    time.sleep(1.5)
+                    continue
+
                 if file_input.count() > 0:
                     break
                 create_btn = page.locator("#create-icon, ytcp-button#create-icon").first
