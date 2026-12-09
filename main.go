@@ -1,4 +1,4 @@
-// 檔案用途：TubeRelay｜影流轉 應用程式主進入點（Entry Point）。
+// 檔案用途：行雲流影 應用程式主進入點（Entry Point）。
 // 運作方式：使用 Wails v2 將前端靜態資源（frontend/）與應用程式圖示（build/appicon.png）
 //          透過 Go embed 直接編譯進單一執行檔，啟動各作業系統原生的 WebView 視窗
 //          （Linux WebKit2GTK / macOS WebKit / Windows 11 WebView2），並綁定 Go 後端

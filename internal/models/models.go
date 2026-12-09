@@ -7,8 +7,8 @@ import "strings"
 
 // 應用程式識別名稱、顯示名稱與版本常數。
 const (
-	AppName        = "TubeRelay"
-	AppDisplayName = "TubeRelay｜影流轉"
+	AppName        = "TubeRelay" // 內部識別名（維持不變以沿用既有設定檔與帳號憑證目錄）
+	AppDisplayName = "行雲流影"      // 應用程式視窗與介面顯示名稱
 	AppVersion     = "2.0.0"
 )
 

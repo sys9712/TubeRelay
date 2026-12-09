@@ -1,4 +1,4 @@
-# TubeRelay｜影流轉（Go + Wails 輕量單機版）
+# 行雲流影（Go + Wails 輕量單機版）
 
 跨平台（**Linux / macOS / Windows 11**）原生單一執行檔桌面應用，**完全不架設後端伺服器（No Server）**，成品僅 **約 15–20 MB**（比 Python + Qt6 縮小 10 倍以上），整合多平台影音下載、FFmpeg 轉檔、批次佇列與 **指定 YouTube 帳號上傳**。
 

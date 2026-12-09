@@ -167,7 +167,7 @@ func (m *AccountManager) AuthorizeAPIAccount(
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<h2>TubeRelay｜影流轉</h2><p>YouTube 帳號授權成功！請關閉此分頁並回到應用程式。</p>"))
+		_, _ = w.Write([]byte("<h2>行雲流影</h2><p>YouTube 帳號授權成功！請關閉此分頁並回到應用程式。</p>"))
 		codeCh <- code
 	})
 

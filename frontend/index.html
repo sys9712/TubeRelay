@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  檔案用途：TubeRelay｜影流轉 單頁式桌面介面主結構（由 Go embed 打包進單一執行檔）。
+  檔案用途：行雲流影 單頁式桌面介面主結構（由 Go embed 打包進單一執行檔）。
   運作方式：頂部導覽列切換 4 大功能分頁：
     1. #tab-download（下載與轉存佇列）：批次貼上連結、設定格式/自動上傳/標籤、即時進度表與日誌。
     2. #tab-local（本機轉檔 / 上傳）：選取本機影音檔、FFmpeg 轉檔並直接上傳至 YouTube。
@@ -12,7 +12,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TubeRelay｜影流轉</title>
+  <title>行雲流影</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -20,7 +20,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-dot"></div>
-        <span class="brand-title">TubeRelay｜影流轉</span>
+        <span class="brand-title">行雲流影</span>
         <span class="brand-badge">Go + Wails 輕量單機版</span>
       </div>
       <nav class="tabs" id="nav-tabs">
@@ -336,7 +336,7 @@
             </select>
 
             <label>預設標籤 (Tags)</label>
-            <input type="text" id="set-tags" placeholder="以逗號分隔，例如：備份, 影流轉" />
+            <input type="text" id="set-tags" placeholder="以逗號分隔，例如：備份, 行雲流影" />
 
             <label>預設影片說明</label>
             <textarea id="set-desc" rows="2"></textarea>

@@ -1,5 +1,5 @@
 /**
- * 檔案用途：TubeRelay｜影流轉 前端主控制腳本（UI 狀態管理、Wails IPC 呼叫與事件監聽）。
+ * 檔案用途：行雲流影 前端主控制腳本（UI 狀態管理、Wails IPC 呼叫與事件監聽）。
  * 運作方式：
  *   - 透過 `window.go.main.App.<Method>()` 直接呼叫 Go 後端（app.go）綁定的原生方法。
  *   - 透過 `window.runtime.EventsOn(...)` 監聽 Go 後端推送的即時事件：
