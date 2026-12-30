@@ -66,9 +66,14 @@ func (m *AccountManager) saveUnlocked(accounts []models.YouTubeAccount) error {
 	}
 	tmp := m.cfg.AccountsFile + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, m.cfg.AccountsFile)
+	if err := os.Rename(tmp, m.cfg.AccountsFile); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // TokenPath 計算指定帳號的 OAuth 2.0 Token JSON 檔案完整路徑。
@@ -196,7 +201,11 @@ func (m *AccountManager) RemoveAccount(accountID string) error {
 		return nil
 	}
 	if removed.AuthMode == "browser" {
-		_ = os.RemoveAll(m.ProfilePath(*removed))
+		profPath := filepath.Clean(m.ProfilePath(*removed))
+		rootPath := filepath.Clean(m.cfg.ProfilesDir)
+		if removed.AccountID != "" && profPath != rootPath && profPath != "." && profPath != "/" {
+			_ = os.RemoveAll(profPath)
+		}
 	} else {
 		_ = os.Remove(m.TokenPath(*removed))
 		if secPath := m.ClientSecretsPath(*removed); secPath != "" {

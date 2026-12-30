@@ -87,21 +87,13 @@ func resolveSafeOutputDir(dir string) string {
 	return dir
 }
 
-// loadFromDisk 從磁碟讀取 settings.json；若檔案不存在或解析失敗則自動建立預設設定。
-func (m *Manager) loadFromDisk() models.AppSettings {
-	def := DefaultSettings()
-	data, err := os.ReadFile(m.SettingsFile)
-	if err != nil {
-		_ = m.saveToDisk(def)
-		return def
-	}
-	s := def
-	if err := json.Unmarshal(data, &s); err != nil {
-		return def
-	}
+// normalizeSettings 統一正規化並補齊應用程式設定的預設值與安全邊界（供 loadFromDisk 與 Save 共用）。
+func normalizeSettings(s models.AppSettings) models.AppSettings {
 	s.OutputDir = resolveSafeOutputDir(s.OutputDir)
-	if s.MaxConcurrentTasks < 1 || s.MaxConcurrentTasks > 6 {
-		s.MaxConcurrentTasks = 2
+	if s.MaxConcurrentTasks < 1 {
+		s.MaxConcurrentTasks = 1
+	} else if s.MaxConcurrentTasks > 6 {
+		s.MaxConcurrentTasks = 6
 	}
 	if s.DefaultPrivacy == "" {
 		s.DefaultPrivacy = "private"
@@ -121,6 +113,21 @@ func (m *Manager) loadFromDisk() models.AppSettings {
 	return s
 }
 
+// loadFromDisk 從磁碟讀取 settings.json；若檔案不存在或解析失敗則自動建立預設設定。
+func (m *Manager) loadFromDisk() models.AppSettings {
+	def := DefaultSettings()
+	data, err := os.ReadFile(m.SettingsFile)
+	if err != nil {
+		_ = m.saveToDisk(def)
+		return def
+	}
+	s := def
+	if err := json.Unmarshal(data, &s); err != nil {
+		return def
+	}
+	return normalizeSettings(s)
+}
+
 // saveToDisk 以暫存檔搭配 os.Rename 原子性寫入 settings.json（權限 0600 僅本人可讀寫）。
 func (m *Manager) saveToDisk(s models.AppSettings) error {
 	raw, err := json.MarshalIndent(s, "", "  ")
@@ -129,9 +136,14 @@ func (m *Manager) saveToDisk(s models.AppSettings) error {
 	}
 	tmp := m.SettingsFile + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, m.SettingsFile)
+	if err := os.Rename(tmp, m.SettingsFile); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Get 回傳目前記憶體中最新設定的複本（執行緒安全）。
@@ -141,18 +153,11 @@ func (m *Manager) Get() models.AppSettings {
 	return m.settings
 }
 
-// Save 驗證並儲存新設定至記憶體與磁碟。
+// Save 驗證、正規化並儲存新設定至記憶體與磁碟。
 func (m *Manager) Save(s models.AppSettings) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s.MaxConcurrentTasks < 1 {
-		s.MaxConcurrentTasks = 1
-	} else if s.MaxConcurrentTasks > 6 {
-		s.MaxConcurrentTasks = 6
-	}
-	if s.OutputDir == "" {
-		s.OutputDir = DefaultSettings().OutputDir
-	}
+	s = normalizeSettings(s)
 	m.settings = s
 	return m.saveToDisk(s)
 }

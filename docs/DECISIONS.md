@@ -5,7 +5,8 @@
 ## 1. 已放棄的技術方案與原因
 | 放棄方案 | 採用替代方案 | 決策原因 |
 | --- | --- | --- |
-| **Python + PySide6 (Qt6) + PyInstaller** | **Go + Wails v2** | 打包體積高達 ~200 MB；Ubuntu CI 缺 `libEGL.so.1`；Linux Mint 遭遇 GLIBC / `libxcb-cursor0` 靜默閃退；`QComboBox` 對 `(str, Enum)` 型別轉換異常。改用 Go + Wails 後單一執行檔僅 ~15–20 MB 且原生相容三平台。 |
+| **Python + PySide6 (Qt6) + PyInstaller** | **Go + Wails** | 打包體積高達 ~200 MB；Ubuntu CI 缺 `libEGL.so.1`；Linux Mint 遭遇 GLIBC / `libxcb-cursor0` 靜默閃退；`QComboBox` 對 `(str, Enum)` 型別轉換異常。改用 Go + Wails 後單一執行檔輕量且原生相容三平台。 |
+| **Wails v2 (`v2.10.1`, maintenance-only)** | **Wails v3.2.0 (`Go 1.26` + GTK4 / WebKitGTK 6.0)** | Wails v2 僅維護至 2027-04-26；v3.2.0 已正式穩定，提供 Service 生命週期、強型別事件與原生 ES Module bindings（`-b -names` 零 npm 依賴）。使用者要求直升並刪除所有舊檔，因此同步移除 `wails.json`、`frontend/wailsjs/`、`build/TubeRelay/` 與重複的 `assets/`。 |
 | **Playwright + Node.js（瀏覽器上傳）** | **純 Go `chromedp` (CDP)** | 避免額外打包 Node.js 與 Chromium 驅動（省去上百 MB），直接複用使用者本機 Chrome/Edge/Chromium。 |
 | **macOS FFmpeg 使用 `evermeet.cx`** | **GitHub `eugeneware/ffmpeg-static` + Martin Riedl 備援** | `evermeet.cx/ffmpeg/getrelease/zip` 已停用回傳 `HTTP 410 Gone`，且僅提供 Intel x86_64 無原生 Apple Silicon `arm64`。新方案原生支援 `arm64`/`amd64`、GitHub CDN 穩定且僅 ~18 MB。 |
 | **全域單一 `client_secrets.json` 路徑 / 金鑰寫死程式碼** | **每帳號獨立封存 `tokens/<AccountID>_client_secrets.json`** | 寫死金鑰有外洩風險且無法換帳；單一外部路徑無法讓 N 個帳號對應 N 個 Google Cloud 專案，且原檔被刪即失效。封存副本最安全且互不干擾。 |

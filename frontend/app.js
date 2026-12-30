@@ -1,18 +1,26 @@
 /**
- * 檔案用途：行雲流影 前端主控制腳本（UI 狀態管理、Wails IPC 呼叫與事件監聽）。
+ * 檔案用途：行雲流影 前端主控制腳本（UI 狀態管理、Wails v3 IPC 呼叫與事件監聽）。
  * 運作方式：
- *   - 透過 `window.go.main.App.<Method>()` 直接呼叫 Go 後端（app.go）綁定的原生方法。
- *   - 透過 `window.runtime.EventsOn(...)` 監聽 Go 後端推送的即時事件：
+ *   - 透過原生 ES Module 匯入 `wails3 generate bindings -b -names` 產生的綁定檔呼叫 Go 後端 Service。
+ *   - 透過 `/wails/runtime.js` 的 `Events.On(...)` 監聽 Go 後端推送的即時事件（payload 位於 `ev.data`）：
  *       * `task:updated`：單一任務進度/狀態更新，即時重繪任務佇列表
  *       * `log:line`：yt-dlp / FFmpeg / YouTube 上傳日誌串流，附加到底部日誌區
  *       * `accounts:updated`：YouTube 帳號新增/修改/刪除後同步刷新所有下拉選單與帳號表
  *       * `binaries:updated`：yt-dlp / FFmpeg 自動安裝完成後即時更新狀態列與環境徽章
- *   - 針對 Linux WebKit2GTK 的相容性實作了自訂深色右鍵選單（走 Wails 原生剪貼簿）與
+ *   - 針對跨平台 WebView 相容性實作了自訂深色右鍵選單（走 Wails v3 原生剪貼簿）與
  *     自訂 HTML Modal 對話框（取代被停用的 window.prompt / window.confirm）。
  */
 
-const App = () => window.go.main.App;
-const Runtime = () => window.runtime;
+import { Events } from "/wails/runtime.js";
+import * as AppAPI from "./bindings/github.com/sys9712/TubeRelay/app.js";
+import {
+  AccountsUpdated,
+  BinariesUpdated,
+  LogLine,
+  TaskUpdated,
+} from "./bindings/events/index.js";
+
+const App = () => AppAPI;
 
 // 任務狀態代碼對應的前端顯示中文名稱
 const STATUS_LABELS = {
@@ -263,7 +271,9 @@ function renderQueue() {
                 t.task_id,
                 $("dl-account").value,
                 $("dl-privacy").value,
-                $("dl-tags").value
+                $("dl-tags").value,
+                $("dl-desc").value,
+                $("dl-translate-lang").value
               );
             } catch (e) {
               showToast(String(e), 4500);
@@ -357,7 +367,7 @@ async function refreshStatusBar() {
   const st = await refreshBinaryStatus();
   const ytVerText = st.yt_dlp_found ? (st.yt_dlp_version || "就緒") : "待下載";
   $("statusbar").textContent =
-    `Go + Wails 純單機模式（免架設伺服器）  |  yt-dlp: ${ytVerText}  |  FFmpeg: ${st.ffmpeg_found ? "就緒" : "未偵測"}  |  已綁定 YouTube 帳號：${state.accounts.length} 個`;
+    `Go + Wails v3 純單機模式（免架設伺服器）  |  yt-dlp: ${ytVerText}  |  FFmpeg: ${st.ffmpeg_found ? "就緒" : "未偵測"}  |  已綁定 YouTube 帳號：${state.accounts.length} 個`;
 }
 
 async function loadSettings() {
@@ -370,6 +380,7 @@ async function loadSettings() {
   $("dl-translate-lang").value = s.translate_target_lang || "";
   $("local-out-dir").value = s.output_dir;
   $("local-privacy").value = s.default_privacy || "private";
+  $("local-translate-lang").value = s.translate_target_lang || "";
   $("acc-secrets-path").value = s.client_secrets_path || "";
 
   $("set-output-dir").value = s.output_dir;
@@ -596,6 +607,7 @@ $("btn-submit-local").onclick = async () => {
       tags_raw: $("local-tags").value,
       privacy_status: $("local-privacy").value,
       made_for_kids: $("local-kids").checked,
+      translate_target_lang: $("local-translate-lang").value,
     });
     switchTab("download");
     showToast("已加入本機處理任務");
@@ -699,7 +711,8 @@ async function runLogin(mode, existingId = "") {
     const acc = mode === "api"
       ? await App().LoginAPIAccount(label, existingId, secretsPath)
       : await App().LoginBrowserAccount(label, existingId);
-    showToast(`登入成功：${acc.channel_title}（已自動封存專屬憑證）`);
+    const suffix = mode === "api" ? "（已自動封存專屬憑證）" : "";
+    showToast(`登入成功：${acc.channel_title}${suffix}`);
     renderAccounts(await App().ListAccounts());
   } catch (e) {
     showToast(String(e), 5500);
@@ -865,9 +878,11 @@ $("btn-save-settings").onclick = async () => {
   await App().SaveSettings(next);
   state.settings = next;
   if (!$("dl-output-dir").value.trim()) $("dl-output-dir").value = next.output_dir;
+  if (!$("local-out-dir").value.trim()) $("local-out-dir").value = next.output_dir;
   if (!$("dl-tags").value.trim() && next.default_tags) $("dl-tags").value = next.default_tags;
   if (!$("dl-desc").value.trim() && next.default_description) $("dl-desc").value = next.default_description;
   $("dl-translate-lang").value = next.translate_target_lang || "";
+  $("local-translate-lang").value = next.translate_target_lang || "";
   await refreshStatusBar();
   await checkYtDlpVersion(false);
   showToast("設定已儲存");
@@ -885,13 +900,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   // 背景自動檢查 yt-dlp 與 FFmpeg，若本機缺少則自動下載安裝
   App().EnsureDependencies();
 
-  if (Runtime()) {
-    Runtime().EventsOn("task:updated", (t) => upsertTask(t));
-    Runtime().EventsOn("log:line", (msg) => appendLog(msg));
-    Runtime().EventsOn("accounts:updated", (accs) => renderAccounts(accs));
-    Runtime().EventsOn("binaries:updated", () => {
-      refreshStatusBar();
-      checkYtDlpVersion(false);
-    });
-  }
+  // Wails v3 Events.On 回呼參數為 WailsEvent 物件，實際資料位於 ev.data
+  Events.On(TaskUpdated, (ev) => upsertTask(ev.data));
+  Events.On(LogLine, (ev) => appendLog(ev.data));
+  Events.On(AccountsUpdated, (ev) => renderAccounts(ev.data));
+  Events.On(BinariesUpdated, () => {
+    refreshStatusBar();
+    checkYtDlpVersion(false);
+  });
 });

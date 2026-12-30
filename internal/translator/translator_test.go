@@ -54,6 +54,12 @@ func TestGoogleTranslateAndKeepOriginal(t *testing.T) {
 // TestGeminiTranslateJSON 驗證 Gemini 結構化 JSON 回應解析。
 func TestGeminiTranslateJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("key") != "" {
+			t.Errorf("Gemini API key must not be sent in query string")
+		}
+		if r.Header.Get("x-goog-api-key") != "fake-key" {
+			t.Errorf("expected x-goog-api-key header, got %q", r.Header.Get("x-goog-api-key"))
+		}
 		resp := map[string]any{
 			"candidates": []map[string]any{
 				{

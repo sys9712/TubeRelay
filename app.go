@@ -1,12 +1,13 @@
-// 檔案用途：Wails 前後端橋接層（IPC Controller），定義暴露給前端 JavaScript 的所有公開方法。
-// 運作方式：Wails 在編譯期掃描 App 結構體的所有大寫公開方法，自動綁定到前端的
-//          `window.go.main.App.<MethodName>()`；當後端有即時狀態更新（如任務進度、
-//          執行紀錄、帳號變更、依賴安裝完成）時，透過 `wailsRuntime.EventsEmit` 主動推送事件給前端。
+// 檔案用途：Wails v3 前後端橋接服務（Service IPC Controller），定義暴露給前端 JavaScript 的所有公開方法。
+// 運作方式：透過 `application.NewService(app)` 註冊為 Wails v3 服務，並以 `wails3 generate bindings -b -names`
+//          自動產生零 npm 依賴的原生 ES Module 綁定檔至 `frontend/bindings/`；
+//          當後端有即時狀態更新（任務進度、執行紀錄、帳號變更、依賴安裝完成）時，
+//          透過 `a.app.Event.Emit` 主動推送事件給前端。
 // 主要職責：
 //   1. 應用程式資訊與設定檔讀寫（GetSettings / SaveSettings）
 //   2. 外部依賴（yt-dlp / FFmpeg / 瀏覽器）偵測、版本檢查與一鍵自動下載安裝
 //   3. YouTube 帳號管理（官方 API OAuth 登入、瀏覽器 Studio Profile 登入、預設/改名/移除）
-//   4. 批次網址下載佇列與本機影音轉檔上傳佇列控制（新增、取消、重試、清除）
+//   4. 批次網址下載佇列與本機影音轉檔上傳佇列控制（新增、取消、重試、清除、補傳）
 //   5. 呼叫作業系統原生對話框（選取資料夾/檔案）、原生剪貼簿與開啟外部連結
 package main
 
@@ -19,8 +20,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/sys9712/TubeRelay/internal/binaries"
 	"github.com/sys9712/TubeRelay/internal/config"
@@ -33,15 +35,18 @@ import (
 // reTagSplit 支援以半形逗號 `,` 或全形逗號 `，` 切分使用者輸入的 YouTube 標籤字串。
 var reTagSplit = regexp.MustCompile(`[,，]`)
 
-// App 封裝所有後端核心服務（設定、帳號、任務佇列），作為 Wails 的主綁定物件。
+// App 封裝所有後端核心服務（設定、帳號、任務佇列），作為 Wails v3 的主 Service 物件。
 type App struct {
-	ctx      context.Context         // Wails 執行期 Context，用於推送事件與呼叫原生對話框
-	cfg      *config.Manager         // 本機設定檔與目錄管理器
-	accounts *youtube.AccountManager // YouTube 多帳號管理器（API + 瀏覽器雙模式）
-	queue    *queue.Manager          // 背景並發下載/轉檔/上傳任務佇列
+	app      *application.App           // Wails v3 應用程式實例（事件匯流排、剪貼簿、瀏覽器、對話框）
+	window   *application.WebviewWindow // 主視窗實例（用於原生檔案/資料夾對話框掛載）
+	ctx      context.Context            // Service 生命週期 Context（於應用程式結束時取消）
+	cfg      *config.Manager            // 本機設定檔與目錄管理器
+	accounts *youtube.AccountManager    // YouTube 多帳號管理器（API + 瀏覽器雙模式）
+	queue    *queue.Manager             // 背景並發下載/轉檔/上傳任務佇列
+	checking atomic.Bool                // 防止 EnsureDependencies 重複並發啟動自動安裝
 }
 
-// NewApp 建立並組裝後端所有核心管理器，並將佇列的狀態變更與日誌回呼連接至 Wails 事件匯流排。
+// NewApp 建立並組裝後端所有核心管理器，並將佇列的狀態變更與日誌回呼連接至 Wails v3 事件匯流排。
 func NewApp() (*App, error) {
 	cfg, err := config.NewManager("")
 	if err != nil {
@@ -56,29 +61,48 @@ func NewApp() (*App, error) {
 		cfg,
 		accMgr,
 		func(task models.MediaTask) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "task:updated", task)
-			}
+			a.emit("task:updated", task)
 		},
 		func(msg string) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "log:line", msg)
-			}
+			a.emit("log:line", msg)
 		},
 	)
 	return a, nil
 }
 
-// startup 由 Wails 於桌面視窗初始化完成時自動呼叫，保存 runtime context。
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+// attach 注入 Wails v3 應用程式與主視窗實例。
+func (a *App) attach(app *application.App, win *application.WebviewWindow) {
+	a.app = app
+	a.window = win
 }
 
-// shutdown 由 Wails 於視窗關閉時呼叫，安全中止所有執行中的下載/轉檔/上傳工作。
-func (a *App) shutdown(_ context.Context) {
+// emit 安全地透過 Wails v3 事件匯流排推送事件。
+func (a *App) emit(name string, payload any) {
+	if a.app != nil {
+		a.app.Event.Emit(name, payload)
+	}
+}
+
+// lifeCtx 取得目前有效的生命週期 Context（若尚未啟動則回傳 context.Background()）。
+func (a *App) lifeCtx() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
+// ServiceStartup 實作 Wails v3 application.ServiceStartup 介面，於服務啟動時注入生命週期 context。
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	a.ctx = ctx
+	return nil
+}
+
+// ServiceShutdown 實作 Wails v3 application.ServiceShutdown 介面，安全中止所有執行中的背景工作。
+func (a *App) ServiceShutdown() error {
 	if a.queue != nil {
 		a.queue.Shutdown()
 	}
+	return nil
 }
 
 // --- 設定檔與系統環境偵測 ---
@@ -99,7 +123,7 @@ func (a *App) GetSettings() models.AppSettings {
 	return a.cfg.Get()
 }
 
-// SaveSettings 將前端修改後的設定寫回本機 settings.json。
+// SaveSettings 將前端修改後的設定正規化並寫回本機 settings.json。
 func (a *App) SaveSettings(s models.AppSettings) error {
 	return a.cfg.Save(s)
 }
@@ -112,11 +136,7 @@ func (a *App) GetBinaryStatus() models.BinaryStatus {
 	br := binaries.FindBrowser(s.BrowserExecutablePath)
 	ytVer := ""
 	if yt != "" {
-		ctx := a.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		ytVer = binaries.GetYtDlpVersion(ctx, s.YtDlpPath, a.cfg.BinDir)
+		ytVer = binaries.GetYtDlpVersion(a.lifeCtx(), s.YtDlpPath, a.cfg.BinDir)
 	}
 	return models.BinaryStatus{
 		FFmpegPath:   ff,
@@ -131,10 +151,7 @@ func (a *App) GetBinaryStatus() models.BinaryStatus {
 
 // CheckYtDlpVersion 比對本機 yt-dlp 版本與 GitHub 官方最新 Release 版本，回傳是否有新版可更新。
 func (a *App) CheckYtDlpVersion() models.YtDlpVersionInfo {
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := a.lifeCtx()
 	s := a.cfg.Get()
 	installed := binaries.FindBinary("yt-dlp", s.YtDlpPath, a.cfg.BinDir)
 	curVer := binaries.GetYtDlpVersion(ctx, s.YtDlpPath, a.cfg.BinDir)
@@ -164,55 +181,58 @@ func (a *App) CheckYtDlpVersion() models.YtDlpVersionInfo {
 	return info
 }
 
-// GetClipboardText 透過 Wails 原生 API 讀取系統剪貼簿文字（供前端自訂右鍵選單「貼上」使用，避開 WebView 權限限制）。
+// GetClipboardText 透過 Wails v3 原生 API 讀取系統剪貼簿文字（避開 WebView 權限限制）。
 func (a *App) GetClipboardText() string {
-	if a.ctx == nil {
+	if a.app == nil {
 		return ""
 	}
-	txt, err := wailsRuntime.ClipboardGetText(a.ctx)
-	if err != nil {
+	txt, ok := a.app.Clipboard.Text()
+	if !ok {
 		return ""
 	}
 	return txt
 }
 
-// SetClipboardText 透過 Wails 原生 API 寫入文字至系統剪貼簿（供前端自訂右鍵選單「複製/剪下」使用）。
+// SetClipboardText 透過 Wails v3 原生 API 寫入文字至系統剪貼簿。
 func (a *App) SetClipboardText(text string) error {
-	if a.ctx == nil {
+	if a.app == nil {
 		return nil
 	}
-	return wailsRuntime.ClipboardSetText(a.ctx, text)
+	if !a.app.Clipboard.SetText(text) {
+		return fmt.Errorf("寫入剪貼簿失敗")
+	}
+	return nil
 }
 
 // UpdateYtDlp 從 GitHub 官方下載最新獨立版 yt-dlp 執行檔至應用 bin 目錄，完成後通知前端更新狀態徽章。
 func (a *App) UpdateYtDlp() (string, error) {
-	p, err := binaries.DownloadLatestYtDlp(a.ctx, a.cfg.BinDir, func(msg string) {
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "log:line", msg)
-		}
+	p, err := binaries.DownloadLatestYtDlp(a.lifeCtx(), a.cfg.BinDir, func(msg string) {
+		a.emit("log:line", msg)
 	})
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "binaries:updated", a.GetBinaryStatus())
+	if err == nil {
+		a.emit("binaries:updated", a.GetBinaryStatus())
 	}
 	return p, err
 }
 
-// InstallFFmpeg 依作業系統自動下載靜態編譯版 FFmpeg / FFprobe 至應用 bin 目錄，免除使用者手動安裝。
+// InstallFFmpeg 依作業系統與架構自動下載靜態編譯版 FFmpeg / FFprobe 至應用 bin 目錄，免除使用者手動安裝。
 func (a *App) InstallFFmpeg() (string, error) {
-	p, err := binaries.DownloadLatestFFmpeg(a.ctx, a.cfg.BinDir, func(msg string) {
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "log:line", msg)
-		}
+	p, err := binaries.DownloadLatestFFmpeg(a.lifeCtx(), a.cfg.BinDir, func(msg string) {
+		a.emit("log:line", msg)
 	})
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "binaries:updated", a.GetBinaryStatus())
+	if err == nil {
+		a.emit("binaries:updated", a.GetBinaryStatus())
 	}
 	return p, err
 }
 
-// EnsureDependencies 於應用啟動時在背景非同步檢查：若偵測不到 yt-dlp 或 FFmpeg，立即自動下載安裝。
+// EnsureDependencies 於應用啟動時在背景非同步檢查：若偵測不到 yt-dlp 或 FFmpeg，立即自動下載安裝（避免重複並發執行）。
 func (a *App) EnsureDependencies() {
+	if !a.checking.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
+		defer a.checking.Store(false)
 		st := a.GetBinaryStatus()
 		if !st.YtDlpFound {
 			_, _ = a.UpdateYtDlp()
@@ -233,9 +253,9 @@ func (a *App) ListAccounts() []models.YouTubeAccount {
 // LoginBrowserAccount 啟動本機瀏覽器讓使用者登入 YouTube Studio，並保存獨立 Profile 供後續自動上傳使用。
 func (a *App) LoginBrowserAccount(customLabel, existingAccountID string) (models.YouTubeAccount, error) {
 	s := a.cfg.Get()
-	acc, err := a.accounts.AuthorizeBrowserAccount(a.ctx, customLabel, existingAccountID, s.BrowserExecutablePath)
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
+	acc, err := a.accounts.AuthorizeBrowserAccount(a.lifeCtx(), customLabel, existingAccountID, s.BrowserExecutablePath)
+	if err == nil {
+		a.emit("accounts:updated", a.accounts.ListAccounts())
 	}
 	return acc, err
 }
@@ -247,9 +267,9 @@ func (a *App) LoginAPIAccount(customLabel, existingAccountID, clientSecretsPath 
 	if secretsPath == "" {
 		secretsPath = a.cfg.Get().ClientSecretsPath
 	}
-	acc, err := a.accounts.AuthorizeAPIAccount(a.ctx, secretsPath, customLabel, existingAccountID)
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
+	acc, err := a.accounts.AuthorizeAPIAccount(a.lifeCtx(), secretsPath, customLabel, existingAccountID)
+	if err == nil {
+		a.emit("accounts:updated", a.accounts.ListAccounts())
 	}
 	return acc, err
 }
@@ -257,26 +277,26 @@ func (a *App) LoginAPIAccount(customLabel, existingAccountID, clientSecretsPath 
 // SetDefaultAccount 指定某個 YouTube 帳號為預設上傳目標，並通知前端刷新下拉選單。
 func (a *App) SetDefaultAccount(accountID string) error {
 	err := a.accounts.SetDefaultAccount(accountID)
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
+	if err == nil {
+		a.emit("accounts:updated", a.accounts.ListAccounts())
 	}
 	return err
 }
 
-// RenameAccount 修改指定 YouTube 帳號在介面上的自訂標籤名稱。
+// RenameAccount 修改指定 YouTube 帳號在介面上顯示的自訂標籤名稱。
 func (a *App) RenameAccount(accountID, customLabel string) error {
 	err := a.accounts.RenameAccount(accountID, customLabel)
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
+	if err == nil {
+		a.emit("accounts:updated", a.accounts.ListAccounts())
 	}
 	return err
 }
 
-// RemoveAccount 移除指定 YouTube 帳號並清除其對應的 OAuth Token 或瀏覽器 Profile 目錄。
+// RemoveAccount 移除指定 YouTube 帳號並清除其對應的 OAuth Token / 專屬憑證副本或瀏覽器 Profile 目錄。
 func (a *App) RemoveAccount(accountID string) error {
 	err := a.accounts.RemoveAccount(accountID)
-	if err == nil && a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "accounts:updated", a.accounts.ListAccounts())
+	if err == nil {
+		a.emit("accounts:updated", a.accounts.ListAccounts())
 	}
 	return err
 }
@@ -307,7 +327,7 @@ func parseTags(raw, fallback string) []string {
 type BatchEnqueueRequest struct {
 	RawText             string `json:"raw_text"`              // 使用者貼上的多行網址原始文字
 	OutputDir           string `json:"output_dir"`            // 輸出資料夾（留空則用全域設定）
-	OutputFormat        string `json:"output_format"`         // 目標輸出格式（例如 mp4 / mp3 / source）
+	OutputFormat        string `json:"output_format"`         // 目標輸出格式
 	AutoUpload          bool   `json:"auto_upload"`           // 下載完成後是否自動上傳至 YouTube
 	AccountID           string `json:"account_id"`            // 指定上傳的 YouTube 帳號 ID
 	PrivacyStatus       string `json:"privacy_status"`        // 上傳隱私權（private / unlisted / public）
@@ -377,7 +397,7 @@ func (a *App) EnqueueBatch(req BatchEnqueueRequest) (int, error) {
 type LocalTaskRequest struct {
 	SourceFile          string `json:"source_file"`           // 本機影音檔案絕對路徑
 	OutputDir           string `json:"output_dir"`            // 轉檔後的輸出資料夾
-	OutputFormat        string `json:"output_format"`         // 目標格式（source 表示維持原格式直接上傳）
+	OutputFormat        string `json:"output_format"`         // 目標格式（留空表示直接沿用原檔不重複轉檔）
 	EnableUpload        bool   `json:"enable_upload"`         // 是否上傳至 YouTube
 	AccountID           string `json:"account_id"`            // 目標 YouTube 帳號 ID
 	Title               string `json:"title"`                 // 上傳標題（留空自動取檔名）
@@ -408,6 +428,10 @@ func (a *App) EnqueueLocalTask(req LocalTaskRequest) error {
 	if title == "" {
 		title = strings.TrimSuffix(filepath.Base(req.SourceFile), filepath.Ext(req.SourceFile))
 	}
+	priv := req.PrivacyStatus
+	if priv == "" {
+		priv = s.DefaultPrivacy
+	}
 	a.queue.Enqueue(models.MediaTask{
 		URL:             "local://" + filepath.Base(req.SourceFile),
 		Title:           title,
@@ -418,9 +442,9 @@ func (a *App) EnqueueLocalTask(req LocalTaskRequest) error {
 			Enabled:             req.EnableUpload,
 			AccountID:           req.AccountID,
 			TitleOverride:       title,
-			Description:         req.Description,
+			Description:         strings.TrimSpace(req.Description),
 			Tags:                parseTags(req.TagsRaw, s.DefaultTags),
-			PrivacyStatus:       req.PrivacyStatus,
+			PrivacyStatus:       priv,
 			CategoryID:          s.DefaultCategoryID,
 			MadeForKids:         req.MadeForKids,
 			TranslateTargetLang: strings.TrimSpace(req.TranslateTargetLang),
@@ -431,19 +455,19 @@ func (a *App) EnqueueLocalTask(req LocalTaskRequest) error {
 
 // TestTranslate 供「設定」頁面測試目前選擇的翻譯引擎（Google 免費翻譯 / Gemini）與 API Key 是否正常運作。
 func (a *App) TestTranslate(text, targetLang, provider, geminiKey, geminiModel string) (string, error) {
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	translated, used, err := translator.TranslateText(ctx, text, targetLang, provider, geminiKey, geminiModel)
+	translated, used, err := translator.TranslateText(a.lifeCtx(), text, targetLang, provider, geminiKey, geminiModel)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("[%s] %s", used, translated), nil
 }
 
-// UploadCompletedTask 將佇列中已完成下載但尚未上傳的檔案，一鍵建立為新的上傳任務送往指定 YouTube 帳號。
-func (a *App) UploadCompletedTask(taskID, accountID, privacyStatus, tagsRaw string) error {
+// UploadCompletedTask 將佇列中已完成下載但尚未上傳的檔案，一鍵建立為新的上傳任務送往指定 YouTube 帳號，
+// 完整保留原影片說明、標籤與封面縮圖（音訊檔用），並跳過重複轉檔。
+func (a *App) UploadCompletedTask(taskID, accountID, privacyStatus, tagsRaw, descOverride, translateLang string) error {
+	if !a.GetBinaryStatus().FFmpegFound {
+		return fmt.Errorf("尚未安裝 FFmpeg，請先於「設定」完成安裝後再上傳")
+	}
 	var target *models.MediaTask
 	for _, t := range a.queue.ListTasks() {
 		if t.TaskID == taskID {
@@ -455,6 +479,9 @@ func (a *App) UploadCompletedTask(taskID, accountID, privacyStatus, tagsRaw stri
 	if target == nil || target.OutputPath == "" {
 		return fmt.Errorf("找不到已下載的檔案")
 	}
+	if _, err := os.Stat(target.OutputPath); err != nil {
+		return fmt.Errorf("本機檔案已不存在或被移動：%s", target.OutputPath)
+	}
 	if accountID == "" {
 		if def, ok := a.accounts.GetDefaultAccount(); ok {
 			accountID = def.AccountID
@@ -463,20 +490,53 @@ func (a *App) UploadCompletedTask(taskID, accountID, privacyStatus, tagsRaw stri
 	if accountID == "" {
 		return fmt.Errorf("請先於「YouTube 帳號管理」登入至少一個帳號")
 	}
+
 	s := a.cfg.Get()
-	return a.EnqueueLocalTask(LocalTaskRequest{
-		SourceFile:          target.OutputPath,
-		OutputDir:           target.OutputDir,
-		OutputFormat:        string(target.OutputFormat),
-		EnableUpload:        true,
-		AccountID:           accountID,
+	priv := strings.TrimSpace(privacyStatus)
+	if priv == "" {
+		priv = s.DefaultPrivacy
+	}
+	desc := strings.TrimSpace(descOverride)
+	if desc == "" {
+		desc = strings.TrimSpace(target.OriginalDescription)
+	}
+	if desc == "" {
+		desc = strings.TrimSpace(s.DefaultDescription)
+	}
+	tags := parseTags(tagsRaw, "")
+	if len(tags) == 0 && len(target.OriginalTags) > 0 {
+		tags = target.OriginalTags
+	}
+	if len(tags) == 0 {
+		tags = parseTags("", s.DefaultTags)
+	}
+	trLang := strings.TrimSpace(translateLang)
+	if trLang == "" {
+		trLang = strings.TrimSpace(s.TranslateTargetLang)
+	}
+
+	a.queue.Enqueue(models.MediaTask{
+		URL:                 "local://" + filepath.Base(target.OutputPath),
 		Title:               target.Title,
-		Description:         s.DefaultDescription,
-		TagsRaw:             tagsRaw,
-		PrivacyStatus:       privacyStatus,
-		MadeForKids:         s.DefaultMadeForKids,
-		TranslateTargetLang: s.TranslateTargetLang,
+		OutputDir:           target.OutputDir,
+		OutputFormat:        "", // 已完成下載，不重複轉檔（純音訊會於上傳階段自動封裝 MP4）
+		ThumbnailPath:       target.ThumbnailPath,
+		SourceLocalFile:     target.OutputPath,
+		OriginalDescription: target.OriginalDescription,
+		OriginalTags:        target.OriginalTags,
+		UploadOptions: models.UploadOptions{
+			Enabled:             true,
+			AccountID:           accountID,
+			TitleOverride:       target.Title,
+			Description:         desc,
+			Tags:                tags,
+			PrivacyStatus:       priv,
+			CategoryID:          s.DefaultCategoryID,
+			MadeForKids:         s.DefaultMadeForKids,
+			TranslateTargetLang: trLang,
+		},
 	})
+	return nil
 }
 
 // ListTasks 回傳目前佇列中的所有任務快照。
@@ -501,33 +561,39 @@ func (a *App) ClearFinishedTasks() []models.MediaTask {
 
 // --- 作業系統原生對話框與檔案總管整合 ---
 
+// newOpenDialog 建立掛載於主視窗的 Wails v3 原生開啟對話框。
+func (a *App) newOpenDialog(title string) *application.OpenFileDialogStruct {
+	dlg := a.app.Dialog.OpenFile().SetTitle(title)
+	if a.window != nil {
+		dlg.AttachToWindow(a.window)
+	}
+	return dlg
+}
+
 // SelectFolder 開啟系統原生資料夾選擇視窗，回傳使用者選取的絕對路徑。
 func (a *App) SelectFolder(title string) (string, error) {
-	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: title,
-	})
+	return a.newOpenDialog(title).
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		PromptForSingleSelection()
 }
 
 // SelectMediaFile 開啟原生檔案選擇器，過濾常見影片與音訊副檔名。
 func (a *App) SelectMediaFile() (string, error) {
-	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "選擇本機影音檔案",
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "影音檔案", Pattern: "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.mp3;*.m4a;*.wav;*.flac"},
-			{DisplayName: "所有檔案", Pattern: "*"},
-		},
-	})
+	return a.newOpenDialog("選擇本機影音檔案").
+		CanChooseFiles(true).
+		AddFilter("影音檔案", "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.mp3;*.m4a;*.wav;*.flac").
+		AddFilter("所有檔案", "*").
+		PromptForSingleSelection()
 }
 
 // SelectTextFileContent 讓使用者挑選 .txt 網址清單檔案，讀取並直接回傳文字內容供批次匯入。
 func (a *App) SelectTextFileContent() (string, error) {
-	path, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "選擇網址清單文字檔",
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "文字檔 (*.txt)", Pattern: "*.txt"},
-			{DisplayName: "所有檔案", Pattern: "*"},
-		},
-	})
+	path, err := a.newOpenDialog("選擇網址清單文字檔").
+		CanChooseFiles(true).
+		AddFilter("文字檔 (*.txt)", "*.txt").
+		AddFilter("所有檔案", "*").
+		PromptForSingleSelection()
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -540,20 +606,18 @@ func (a *App) SelectTextFileContent() (string, error) {
 
 // SelectJSONFile 開啟原生檔案選擇器挑選 JSON 檔案（主要用於選擇 Google OAuth client_secrets.json）。
 func (a *App) SelectJSONFile(title string) (string, error) {
-	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: title,
-		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "JSON 檔案 (*.json)", Pattern: "*.json"},
-			{DisplayName: "所有檔案", Pattern: "*"},
-		},
-	})
+	return a.newOpenDialog(title).
+		CanChooseFiles(true).
+		AddFilter("JSON 檔案 (*.json)", "*.json").
+		AddFilter("所有檔案", "*").
+		PromptForSingleSelection()
 }
 
 // SelectAnyFile 開啟不限副檔名的原生檔案選擇器（用於手動指定 ffmpeg / yt-dlp / 瀏覽器執行檔）。
 func (a *App) SelectAnyFile(title string) (string, error) {
-	return wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: title,
-	})
+	return a.newOpenDialog(title).
+		CanChooseFiles(true).
+		PromptForSingleSelection()
 }
 
 // OpenPath 使用作業系統預設檔案總管開啟指定資料夾（若傳入的是檔案路徑，會自動開啟其所在資料夾）。
@@ -577,7 +641,7 @@ func (a *App) OpenPath(pathStr string) {
 
 // OpenExternalURL 使用作業系統預設瀏覽器開啟外部網址（例如已上傳完成的 YouTube 影片連結）。
 func (a *App) OpenExternalURL(u string) {
-	if a.ctx != nil && u != "" {
-		wailsRuntime.BrowserOpenURL(a.ctx, u)
+	if a.app != nil && u != "" {
+		_ = a.app.Browser.OpenURL(u)
 	}
 }

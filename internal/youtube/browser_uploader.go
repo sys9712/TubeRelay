@@ -12,6 +12,7 @@ package youtube
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,18 @@ import (
 	"github.com/sys9712/TubeRelay/internal/binaries"
 	"github.com/sys9712/TubeRelay/internal/models"
 )
+
+// jsQuote 以 JSON 字串編碼安全跳脫 JavaScript 字串常值，並額外跳脫 U+2028/U+2029 行分隔符。
+func jsQuote(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	out := string(b)
+	out = strings.ReplaceAll(out, "\u2028", `\u2028`)
+	out = strings.ReplaceAll(out, "\u2029", `\u2029`)
+	return out
+}
 
 var (
 	// reChannelID 從 YouTube Studio 網址擷取頻道 ID（例如 UCxxxxxxxx）。
@@ -465,9 +478,9 @@ func uploadViaBrowserCDP(
 		var found bool
 		_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 			%s
-			const el = deepQuery(document, %q);
+			const el = deepQuery(document, %s);
 			return !!(el && el.offsetParent !== null);
-		})()`, deepQueryJS, titleSel), &found))
+		})()`, deepQueryJS, jsQuote(titleSel)), &found))
 		if found {
 			titleReady = true
 			break
@@ -494,18 +507,18 @@ func uploadViaBrowserCDP(
 	// Fill title, description, and Made for Kids via native contenteditable commands + Shadow DOM
 	_ = chromedp.Run(tabCtx, chromedp.Evaluate(fmt.Sprintf(`(() => {
 		%s
-		const titleEl = deepQuery(document, %q);
+		const titleEl = deepQuery(document, %s);
 		if (titleEl) {
 			titleEl.focus();
 			document.execCommand('selectAll', false, null);
-			document.execCommand('insertText', false, %q);
+			document.execCommand('insertText', false, %s);
 		}
-		if (%q !== "") {
+		if (%s !== "") {
 			const descEl = deepQuery(document, '#description-textarea #textbox[contenteditable="true"]');
 			if (descEl) {
 				descEl.focus();
 				document.execCommand('selectAll', false, null);
-				document.execCommand('insertText', false, %q);
+				document.execCommand('insertText', false, %s);
 			}
 		}
 		const kidsBtn = deepQuery(document, 'tp-yt-paper-radio-button[name="%s"]');
@@ -515,7 +528,7 @@ func uploadViaBrowserCDP(
 			rc.click();
 			if (kidsBtn.getAttribute('aria-checked') !== 'true') kidsBtn.click();
 		}
-	})()`, deepQueryJS, titleSel, title, desc, desc, kidsName), nil))
+	})()`, deepQueryJS, jsQuote(titleSel), jsQuote(title), jsQuote(desc), jsQuote(desc), kidsName), nil))
 
 	time.Sleep(1200 * time.Millisecond)
 
@@ -534,11 +547,11 @@ func uploadViaBrowserCDP(
 			if (tagInput) {
 				tagInput.scrollIntoView({block: 'center'});
 				tagInput.focus();
-				tagInput.value = %q;
+				tagInput.value = %s;
 				tagInput.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
 				tagInput.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true}));
 			}
-		})()`, deepQueryJS, joinedTags), nil))
+		})()`, deepQueryJS, jsQuote(joinedTags)), nil))
 		time.Sleep(500 * time.Millisecond)
 	}
 

@@ -394,12 +394,13 @@ func translateWithGemini(ctx context.Context, in Metadata, targetLang, apiKey, m
 		return Metadata{}, err
 	}
 
-	endpoint := fmt.Sprintf("%s/%s:generateContent?key=%s", geminiEndpointBase, url.PathEscape(model), url.QueryEscape(strings.TrimSpace(apiKey)))
+	endpoint := fmt.Sprintf("%s/%s:generateContent", geminiEndpointBase, url.PathEscape(model))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return Metadata{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", strings.TrimSpace(apiKey))
 
 	client := &http.Client{Timeout: 45 * time.Second}
 	resp, err := client.Do(req)

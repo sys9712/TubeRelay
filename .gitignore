@@ -1,6 +1,7 @@
 build/bin/
 *.exe
 *.app/
+*.syso
 *.tar.gz
 *.zip
 client_secrets*.json

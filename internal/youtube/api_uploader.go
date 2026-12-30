@@ -238,7 +238,7 @@ func (m *AccountManager) AuthorizeAPIAccount(
 	}
 
 	// 將當次使用的 client_secrets.json 封存為該帳號專屬副本（權限 0600），之後不依賴外部原檔
-	if err := os.WriteFile(m.ClientSecretsPath(target), rawSecrets, 0o600); err != nil {
+	if err := writeFileAtomic(m.ClientSecretsPath(target), rawSecrets, 0o600); err != nil {
 		return models.YouTubeAccount{}, fmt.Errorf("封存帳號專屬憑證檔失敗：%w", err)
 	}
 
@@ -246,10 +246,27 @@ func (m *AccountManager) AuthorizeAPIAccount(
 	if err != nil {
 		return models.YouTubeAccount{}, err
 	}
-	if err := os.WriteFile(m.TokenPath(target), tokBytes, 0o600); err != nil {
+	if err := writeFileAtomic(m.TokenPath(target), tokBytes, 0o600); err != nil {
 		return models.YouTubeAccount{}, err
 	}
 	return m.upsertAccount(target)
+}
+
+// writeFileAtomic 先寫入同目錄的 .tmp 暫存檔再原子改名（os.Rename），避免寫入中斷損毀憑證或 Token。
+func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // fetchChannelInfo 呼叫 YouTube API `channels.list(mine=true)` 取得授權帳號的頻道 ID 與名稱。
@@ -326,10 +343,10 @@ func uploadViaOfficialAPI(
 	if err != nil {
 		return "", "", "", fmt.Errorf("OAuth Token 續期失敗，請重新登入：%w", err)
 	}
-	// 若 Token 已自動更新，回存至本機避免下次重複續期
+	// 若 Token 已自動更新，以原子寫入回存至本機避免下次重複續期
 	if newTok.AccessToken != tok.AccessToken {
 		if b, e := json.MarshalIndent(newTok, "", "  "); e == nil {
-			_ = os.WriteFile(mgr.TokenPath(acc), b, 0o600)
+			_ = writeFileAtomic(mgr.TokenPath(acc), b, 0o600)
 		}
 	}
 

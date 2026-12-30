@@ -148,7 +148,11 @@ func DownloadLatestYtDlp(ctx context.Context, appBinDir string, logFn func(strin
 	case "darwin":
 		url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
 	default:
-		url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+		if runtime.GOARCH == "arm64" {
+			url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
+		} else {
+			url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+		}
 	}
 
 	if logFn != nil {
@@ -177,17 +181,22 @@ func DownloadLatestYtDlp(ctx context.Context, appBinDir string, logFn func(strin
 		return "", err
 	}
 	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
+		_ = f.Close()
 		_ = os.Remove(tmp)
 		return "", err
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
-	if err := os.Chmod(tmp, 0o755); err != nil && runtime.GOOS != "windows" {
-		return "", err
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmp, 0o755); err != nil {
+			_ = os.Remove(tmp)
+			return "", err
+		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
 
@@ -266,9 +275,51 @@ func downloadToFile(ctx context.Context, url, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
+		_ = os.Remove(dest)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(dest)
+		return err
+	}
+	return nil
+}
+
+// copyFileAtomic 以串流方式將 src 複製到 dst.tmp，賦予權限後原子改名，避免將大型執行檔整包讀入記憶體。
+func copyFileAtomic(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmp, perm); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // extractFromZip 從 ZIP 壓縮檔中找出檔名符合 targetBaseName 的執行檔，解壓至 destPath 並賦予 0755 權限。
@@ -297,13 +348,23 @@ func extractFromZip(zipPath, targetBaseName, destPath string) error {
 			}
 			_, copyErr := io.Copy(out, rc)
 			rc.Close()
-			out.Close()
+			closeErr := out.Close()
 			if copyErr != nil {
 				_ = os.Remove(tmp)
 				return copyErr
 			}
-			_ = os.Chmod(tmp, 0o755)
-			return os.Rename(tmp, destPath)
+			if closeErr != nil {
+				_ = os.Remove(tmp)
+				return closeErr
+			}
+			if runtime.GOOS != "windows" {
+				_ = os.Chmod(tmp, 0o755)
+			}
+			if err := os.Rename(tmp, destPath); err != nil {
+				_ = os.Remove(tmp)
+				return err
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("壓縮檔內找不到 %s", targetBaseName)
@@ -329,20 +390,30 @@ func extractFromGzip(gzPath, destPath string) error {
 		return err
 	}
 	_, copyErr := io.Copy(out, gr)
-	out.Close()
+	closeErr := out.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmp)
 		return copyErr
 	}
-	_ = os.Chmod(tmp, 0o755)
-	return os.Rename(tmp, destPath)
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return closeErr
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(tmp, 0o755)
+	}
+	if err := os.Rename(tmp, destPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // DownloadLatestFFmpeg 依作業系統與 CPU 架構自動下載並解壓靜態編譯版 ffmpeg 與 ffprobe 至 appBinDir：
 //   - Windows：下載 BtbN win64-gpl.zip 並解出 ffmpeg.exe / ffprobe.exe
 //   - macOS：依架構（arm64 / amd64）優先從 GitHub eugeneware/ffmpeg-static 下載原生 .gz，
 //            若主源失敗自動改用 Martin Riedl 官方 macOS Build Server (.zip) 備援，並移除隔離屬性
-//   - Linux：下載 BtbN linux64-gpl.tar.xz，透過系統 tar 解壓並複製 ffmpeg / ffprobe
+//   - Linux：依架構下載 BtbN linux64-gpl / linuxarm64-gpl .tar.xz，透過系統 tar 解壓並串流原子複製
 func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(string)) (string, error) {
 	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
 		return "", err
@@ -421,9 +492,13 @@ func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(stri
 		_ = exec.Command("xattr", "-d", "com.apple.quarantine", ffprobeDest).Run()
 
 	default: // linux
-		url := "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz"
+		archAsset := "linux64"
+		if runtime.GOARCH == "arm64" {
+			archAsset = "linuxarm64"
+		}
+		url := fmt.Sprintf("https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-%s-gpl.tar.xz", archAsset)
 		if logFn != nil {
-			logFn("正在自動下載 Linux 版 FFmpeg（約 90MB，請稍候）...")
+			logFn(fmt.Sprintf("正在自動下載 Linux (%s) 版 FFmpeg（約 90MB，請稍候）...", archAsset))
 		}
 		archive := filepath.Join(tmpDir, "ffmpeg.tar.xz")
 		if err := downloadToFile(ctx, url, archive); err != nil {
@@ -442,15 +517,11 @@ func DownloadLatestFFmpeg(ctx context.Context, appBinDir string, logFn func(stri
 			}
 			base := filepath.Base(p)
 			if base == "ffmpeg" {
-				if b, rErr := os.ReadFile(p); rErr == nil {
-					if wErr := os.WriteFile(ffmpegDest, b, 0o755); wErr == nil {
-						foundFF = true
-					}
+				if cErr := copyFileAtomic(p, ffmpegDest, 0o755); cErr == nil {
+					foundFF = true
 				}
 			} else if base == "ffprobe" {
-				if b, rErr := os.ReadFile(p); rErr == nil {
-					_ = os.WriteFile(ffprobeDest, b, 0o755)
-				}
+				_ = copyFileAtomic(p, ffprobeDest, 0o755)
 			}
 			return nil
 		})

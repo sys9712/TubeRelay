@@ -6,7 +6,7 @@
     2. #tab-local（本機轉檔 / 上傳）：選取本機影音檔、FFmpeg 轉檔並直接上傳至 YouTube。
     3. #tab-accounts（YouTube 帳號管理）：官方 API OAuth 登入、瀏覽器 Studio 登入、多帳號管理。
     4. #tab-settings（設定）：預設輸出目錄、並發任務數、yt-dlp/FFmpeg 自動安裝與上傳預設值。
-  底部附帶：自訂右鍵選單（#ctx-menu）、自訂 Modal 對話框（#app-modal，取代 WebKit2GTK 停用的 prompt/confirm）與 Toast 提示列。
+  底部附帶：自訂右鍵選單（#ctx-menu）、自訂 Modal 對話框（#app-modal，取代 WebKit 停用的 prompt/confirm）與 Toast 提示列。
 -->
 <html lang="zh-Hant">
 <head>
@@ -21,7 +21,7 @@
       <div class="brand">
         <div class="brand-dot"></div>
         <span class="brand-title">行雲流影</span>
-        <span class="brand-badge">Go + Wails 輕量單機版</span>
+        <span class="brand-badge">Go + Wails v3 輕量單機版</span>
       </div>
       <nav class="tabs" id="nav-tabs">
         <button class="tab-btn active" data-tab="download">下載與轉存佇列</button>
@@ -184,11 +184,25 @@
             <input type="text" id="local-tags" placeholder="以逗號分隔，例如：音樂, 備份" />
 
             <label>隱私權與分級</label>
-            <div class="row gap-12">
+            <div class="row wrap gap-12">
               <select id="local-privacy">
                 <option value="private">私人 (Private)</option>
                 <option value="unlisted">不公開 (Unlisted)</option>
                 <option value="public">公開 (Public)</option>
+              </select>
+              <label class="inline-label">翻譯</label>
+              <select id="local-translate-lang" title="上傳前自動翻譯標題／說明／標籤（引擎與範圍可在「設定」調整）">
+                <option value="">不翻譯</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="zh-CN">簡體中文</option>
+                <option value="en">英文 (English)</option>
+                <option value="ja">日文 (日本語)</option>
+                <option value="ko">韓文 (한국어)</option>
+                <option value="es">西班牙文</option>
+                <option value="fr">法文</option>
+                <option value="de">德文</option>
+                <option value="vi">越南文</option>
+                <option value="th">泰文</option>
               </select>
               <label class="inline-check">
                 <input type="checkbox" id="local-kids" />
@@ -429,6 +443,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

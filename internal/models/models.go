@@ -9,7 +9,7 @@ import "strings"
 const (
 	AppName        = "TubeRelay" // 內部識別名（維持不變以沿用既有設定檔與帳號憑證目錄）
 	AppDisplayName = "行雲流影"      // 應用程式視窗與介面顯示名稱
-	AppVersion     = "2.0.0"
+	AppVersion     = "3.0.0"
 )
 
 // OutputFormat 表示影音下載或本機轉檔的目標格式。
@@ -119,8 +119,10 @@ type MediaTask struct {
 	ThumbnailPath   string        `json:"thumbnail_path"`    // 縮圖檔案路徑（供純音訊轉 MP4 封面用）
 	YouTubeVideoID  string        `json:"youtube_video_id"`  // 上傳成功後的 YouTube 影片 ID
 	YouTubeURL      string        `json:"youtube_url"`       // 上傳成功後的完整觀看連結
-	ErrorMessage    string        `json:"error_message"`     // 失敗時的詳細錯誤訊息
-	SourceLocalFile string        `json:"source_local_file"` // 若非空代表本機轉檔／直接上傳任務
+	ErrorMessage        string        `json:"error_message"`                  // 失敗時的詳細錯誤訊息
+	SourceLocalFile     string        `json:"source_local_file"`              // 若非空代表本機轉檔／直接上傳任務
+	OriginalDescription string        `json:"original_description,omitempty"` // 下載時取得的原始影片說明（供完成後補傳沿用）
+	OriginalTags        []string      `json:"original_tags,omitempty"`        // 下載時取得的原始影片標籤（供完成後補傳沿用）
 }
 
 // AppSettings 儲存使用者的跨平台應用程式設定，持久化於本機 settings.json。

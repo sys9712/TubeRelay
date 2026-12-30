@@ -174,6 +174,8 @@ func (m *Manager) Retry(taskID string) (models.MediaTask, bool) {
 	clone.SpeedText = ""
 	clone.ETAText = ""
 	clone.ErrorMessage = ""
+	clone.OutputPath = ""
+	clone.ThumbnailPath = ""
 	clone.YouTubeURL = ""
 	clone.YouTubeVideoID = ""
 	return m.Enqueue(clone), true
@@ -240,6 +242,12 @@ func (m *Manager) update(taskID string, fn func(*models.MediaTask)) {
 //   步驟 3：若啟用自動上傳，純音訊會先封裝為 MP4，再交由 YouTube 上傳器（API 或瀏覽器模式）上傳。
 //   步驟 4：上傳完成後依設定決定是否刪除本機暫存檔，並更新任務為 StatusCompleted。
 func (m *Manager) run(ctx context.Context, taskID string) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.cancels, taskID)
+		m.mu.Unlock()
+	}()
+
 	select {
 	case m.sem <- struct{}{}:
 		defer func() { <-m.sem }()
@@ -261,8 +269,8 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 	m.mu.RUnlock()
 
 	settings := m.cfg.Get()
-	var desc string
-	var dlTags []string
+	desc := task.OriginalDescription
+	dlTags := task.OriginalTags
 
 	if task.SourceLocalFile != "" {
 		// 分支 A：本機影音檔案轉檔 / 直接上傳
@@ -272,7 +280,10 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 			task.Title = stem
 		}
 		srcExt := strings.TrimPrefix(strings.ToLower(filepath.Ext(src)), ".")
-		if task.OutputFormat != "" && srcExt != task.OutputFormat.Extension() {
+		needConvert := task.OutputFormat != "" && (srcExt != task.OutputFormat.Extension() ||
+			task.OutputFormat == models.FormatMP41080p ||
+			task.OutputFormat == models.FormatMP4720p)
+		if needConvert {
 			m.update(taskID, func(t *models.MediaTask) {
 				t.Title = task.Title
 				t.Status = models.StatusConverting
@@ -333,12 +344,16 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 		task.Title = dlRes.Title
 		task.OutputPath = dlRes.FilePath
 		task.ThumbnailPath = dlRes.ThumbnailPath
+		task.OriginalDescription = dlRes.Description
+		task.OriginalTags = dlRes.Tags
 		desc = dlRes.Description
 		dlTags = dlRes.Tags
 		m.update(taskID, func(t *models.MediaTask) {
 			t.Title = task.Title
 			t.OutputPath = task.OutputPath
 			t.ThumbnailPath = task.ThumbnailPath
+			t.OriginalDescription = task.OriginalDescription
+			t.OriginalTags = task.OriginalTags
 			t.SpeedText = ""
 			t.ETAText = ""
 		})
@@ -451,6 +466,9 @@ func (m *Manager) run(ctx context.Context, taskID string) {
 		m.log("YouTube 上傳完成：" + upRes.URL)
 		if !settings.KeepLocalAfterUpload && task.SourceLocalFile == "" {
 			_ = os.Remove(task.OutputPath)
+			if task.ThumbnailPath != "" {
+				_ = os.Remove(task.ThumbnailPath)
+			}
 		}
 		m.update(taskID, func(t *models.MediaTask) {
 			t.YouTubeVideoID = upRes.VideoID

@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "3.0.0",
+		"product_version": "3.0.0"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "3.0.0",
+			"ProductVersion": "3.0.0",
+			"CompanyName": "TubeRelay",
+			"FileDescription": "行雲流影 — 跨平台影音下載轉存工具",
+			"LegalCopyright": "© 2026 TubeRelay / 行雲流影",
+			"ProductName": "行雲流影",
+			"Comments": "Go + Wails v3.2.0 輕量單機版"
+		}
+	}
+}

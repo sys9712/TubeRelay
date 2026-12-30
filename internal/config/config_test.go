@@ -35,4 +35,25 @@ func TestConfigRoundtrip(t *testing.T) {
 	if s2.OutputDir != s.OutputDir || s2.MaxConcurrentTasks != 4 || s2.DefaultTags != "動物, 療癒" {
 		t.Fatalf("reloaded mismatch: %+v", s2)
 	}
+
+	// 驗證 Save() 會統一正規化空預設值與越界數值
+	if err := mgr2.Save(s2); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	s3 := s2
+	s3.DefaultPrivacy = ""
+	s3.DefaultCategoryID = ""
+	s3.TranslateProvider = ""
+	s3.TranslateScope = ""
+	s3.GeminiModel = ""
+	s3.MaxConcurrentTasks = 99
+	if err := mgr2.Save(s3); err != nil {
+		t.Fatalf("Save empty defaults failed: %v", err)
+	}
+	got := mgr2.Get()
+	if got.DefaultPrivacy != "private" || got.DefaultCategoryID != "22" ||
+		got.TranslateProvider != "google" || got.TranslateScope != "title_desc" ||
+		got.GeminiModel != "gemini-2.5-flash" || got.MaxConcurrentTasks != 6 {
+		t.Fatalf("Save did not normalize settings: %+v", got)
+	}
 }
