@@ -5,31 +5,87 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      build_linux:
+        description: "編譯 Linux (x64, GTK4 + WebKitGTK 6.0)"
+        type: boolean
+        default: true
+      build_macos:
+        description: "編譯 macOS (arm64 Apple Silicon)"
+        type: boolean
+        default: true
+      build_windows:
+        description: "編譯 Windows 11 (x64)"
+        type: boolean
+        default: true
 
 jobs:
+  prepare:
+    name: 選擇編譯平台
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_LINUX: ${{ inputs.build_linux }}
+          BUILD_MACOS: ${{ inputs.build_macos }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          is_dispatch = os.environ["EVENT_NAME"] == "workflow_dispatch"
+          want_linux = (not is_dispatch) or (os.environ.get("BUILD_LINUX") == "true")
+          want_macos = (not is_dispatch) or (os.environ.get("BUILD_MACOS") == "true")
+          want_windows = (not is_dispatch) or (os.environ.get("BUILD_WINDOWS") == "true")
+
+          targets = []
+          if want_linux:
+              targets.append({
+                  "os": "ubuntu-24.04",
+                  "artifact_name": "TubeRelay-Linux-x64",
+                  "target_os": "linux",
+                  "target_arch": "amd64",
+                  "package_cmd": "tar -czf TubeRelay-Linux-x64.tar.gz -C build/bin TubeRelay",
+                  "output_file": "TubeRelay-Linux-x64.tar.gz",
+              })
+          if want_macos:
+              targets.append({
+                  "os": "macos-latest",
+                  "artifact_name": "TubeRelay-macOS-arm64",
+                  "target_os": "darwin",
+                  "target_arch": "arm64",
+                  "package_cmd": "ditto -c -k --sequesterRsrc --keepParent build/bin/TubeRelay.app TubeRelay-macOS-arm64.zip",
+                  "output_file": "TubeRelay-macOS-arm64.zip",
+              })
+          if want_windows:
+              targets.append({
+                  "os": "windows-latest",
+                  "artifact_name": "TubeRelay-Win11-x64",
+                  "target_os": "windows",
+                  "target_arch": "amd64",
+                  "package_cmd": "Compress-Archive -Path build/bin/TubeRelay.exe -DestinationPath TubeRelay-Win11-x64.zip",
+                  "output_file": "TubeRelay-Win11-x64.zip",
+              })
+
+          if not targets:
+              print("::error::請至少勾選一個要編譯的平台（Linux / macOS / Windows 11）。", file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={json.dumps({'include': targets})}\n")
+          print("將編譯平台：", ", ".join(t["artifact_name"] for t in targets))
+          PY
+
   build:
+    name: Build (${{ matrix.artifact_name }})
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            artifact_name: TubeRelay-Linux-x64
-            target_os: linux
-            target_arch: amd64
-            package_cmd: tar -czf TubeRelay-Linux-x64.tar.gz -C build/bin TubeRelay
-            output_file: TubeRelay-Linux-x64.tar.gz
-          - os: macos-latest
-            artifact_name: TubeRelay-macOS-arm64
-            target_os: darwin
-            target_arch: arm64
-            package_cmd: ditto -c -k --sequesterRsrc --keepParent build/bin/TubeRelay.app TubeRelay-macOS-arm64.zip
-            output_file: TubeRelay-macOS-arm64.zip
-          - os: windows-latest
-            artifact_name: TubeRelay-Win11-x64
-            target_os: windows
-            target_arch: amd64
-            package_cmd: Compress-Archive -Path build/bin/TubeRelay.exe -DestinationPath TubeRelay-Win11-x64.zip
-            output_file: TubeRelay-Win11-x64.zip
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
 
