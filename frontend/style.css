@@ -355,3 +355,80 @@ select option, select optgroup {
 .modal-input { width: 100%; }
 .modal-input.hidden { display: none; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* 申請說明頁（#tab-guide） */
+.guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+.guide-body code {
+  background: var(--surface-2);
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 12px;
+  color: #7dd3fc;
+}
+.guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.step-num {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+}
+.step-content { flex: 1; min-width: 0; line-height: 1.6; }
+.step-title { font-weight: 700; color: #f8fafc; margin-bottom: 3px; }
+.guide-callout {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 8px;
+  padding: 9px 12px;
+  color: #d1fae5;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.guide-callout.warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fef3c7;
+}
+.guide-faq-item {
+  border-left: 3px solid var(--primary);
+  padding: 4px 0 4px 12px;
+}
+.guide-faq-q { font-weight: 700; color: #f8fafc; margin-bottom: 2px; }
+.guide-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.guide-table th, .guide-table td {
+  padding: 7px 10px;
+  border: 1px solid var(--border-light);
+  text-align: left;
+}
+.guide-table th { background: #1e293b; color: #e2e8f0; }
+.guide-table td.ok { color: #4ade80; font-weight: 600; }
+.guide-table td.no { color: #f87171; font-weight: 600; }
+

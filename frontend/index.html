@@ -28,6 +28,7 @@
         <button class="tab-btn" data-tab="local">本機轉檔 / 上傳</button>
         <button class="tab-btn" data-tab="accounts">YouTube 帳號管理</button>
         <button class="tab-btn" data-tab="settings">設定</button>
+        <button class="tab-btn" data-tab="guide">申請說明</button>
       </nav>
     </header>
 
@@ -223,7 +224,7 @@
           <div class="card-header"><span>YouTube 帳號管理（支援多帳號切換）</span></div>
           <p class="hint">
             • <strong>官方 API 模式（推薦純背景）</strong>：免費（每日 100 支影片獨立上傳配額）、免信用卡，授權一次後 100% 純網路背景上傳，絕不跳 Google 網頁驗證。<br/>
-            • <strong>多組憑證檔獨立保存</strong>：每個 API 帳號授權時會自動將該次使用的 <code>client_secrets.json</code> 複製封存至本機專屬設定區；日後更換憑證檔登入新帳號，完全不影響先前已登入的帳號！<br/>
+            • <strong>憑證自動封存（原檔可刪）</strong>：點擊「官方 API 授權登入」選取 <code>client_secrets.json</code> 並完成授權後，程式會自動將憑證複製封存至本機專屬設定區（權限 <code>0600</code>），<strong>之後即可安全刪除原本下載的 <code>.json</code> 檔</strong>，重新登入或新增其他憑證皆互不影響。<br/>
             • <strong>瀏覽器模式（免 Google Cloud）</strong>：直接開啟本機 Chrome / Edge 登入 YouTube Studio 進行上傳。
           </p>
           <div class="row wrap gap-8 mb-10">
@@ -233,6 +234,8 @@
             <button class="btn" id="btn-default-acc">設為預設</button>
             <button class="btn" id="btn-rename-acc">修改標籤</button>
             <button class="btn danger" id="btn-remove-acc">移除</button>
+            <div class="spacer"></div>
+            <button class="btn sm" id="btn-open-guide">查看 API 申請步驟 →</button>
           </div>
           <div class="table-wrap flex-1">
             <table class="data-table">
@@ -248,15 +251,6 @@
               </thead>
               <tbody id="accounts-tbody"></tbody>
             </table>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><span>目前待授權的官方 API 憑證檔（client_secrets.json）</span></div>
-          <div class="row gap-8">
-            <input type="text" id="acc-secrets-path" class="flex-1 readonly-path" readonly placeholder="匯入 client_secrets.json 後按「官方 API 授權登入」即會自動封存給該帳號（可隨時換檔登入下一個帳號）..." />
-            <button class="btn" id="btn-pick-secrets">匯入 client_secrets.json</button>
-            <button class="btn sm" id="btn-clear-secrets">清除</button>
           </div>
         </div>
       </section>
@@ -411,6 +405,155 @@
           <div class="row mt-12">
             <div class="spacer"></div>
             <button class="btn primary" id="btn-save-settings">儲存設定</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Google API / OAuth 2.0 申請說明頁 -->
+      <section class="tab-panel" id="tab-guide">
+        <div class="card">
+          <div class="card-header"><span>YouTube Data API v3 — 官方憑證申請步驟（免費、免綁信用卡）</span></div>
+          <div class="guide-body">
+            <p>官方 API 模式只需申請一次 <code>client_secrets.json</code>，之後所有上傳都是 100% 純網路背景執行、不會跳出瀏覽器驗證。免費專案每日擁有 <strong>100 支影片</strong>獨立上傳配額。</p>
+            <div class="guide-steps">
+              <div class="guide-step">
+                <div class="step-num">1</div>
+                <div class="step-content">
+                  <div class="step-title">前往 Google Cloud Console 並建立新專案</div>
+                  點選左上角專案選單 →「新增專案」→ 填入名稱（例如 <code>MyYouTubeRelay</code>）→「建立」。完全免費，不需要綁定信用卡。
+                  <div class="mt-8">
+                    <button class="btn sm primary" data-ext-url="https://console.cloud.google.com/projectcreate">開啟 Google Cloud 建立專案 ↗</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="guide-step">
+                <div class="step-num">2</div>
+                <div class="step-content">
+                  <div class="step-title">啟用 YouTube Data API v3</div>
+                  確認上方已選取剛建立的專案 → 進入 API 程式庫搜尋 <code>YouTube Data API v3</code> → 點選「啟用（Enable）」。
+                  <div class="mt-8">
+                    <button class="btn sm" data-ext-url="https://console.cloud.google.com/apis/library/youtube.googleapis.com">開啟 YouTube Data API v3 頁面 ↗</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="guide-step">
+                <div class="step-num">3</div>
+                <div class="step-content">
+                  <div class="step-title">設定 OAuth 同意畫面（Google Auth platform）</div>
+                  前往「Google Auth platform / OAuth 同意畫面」→ 填入應用程式名稱與聯絡信箱 → 目標對象（Audience）選擇「<strong>外部（External）</strong>」並儲存。
+                  <div class="guide-callout warn mt-8">
+                    <strong>避免每 7 天過期的小技巧：</strong><br/>
+                    • 若專案停留在「<strong>測試中（Testing）</strong>」：必須在「測試人員（Test users）」手動加入所有要登入的 Gmail（否則會出現 <code>403: access_denied</code>），且 Refresh Token 預設 <strong>7 天後會過期</strong>需要重登。<br/>
+                    • 建議直接按「<strong>發佈應用程式 → 正式環境（In production）</strong>」（個人自用不需要送審；首次授權出現未驗證提示時點「進階 → 繼續前往」即可），Token 就能長期有效！
+                  </div>
+                  <div class="mt-8">
+                    <button class="btn sm" data-ext-url="https://console.cloud.google.com/auth/overview">開啟 Google Auth platform ↗</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="guide-step">
+                <div class="step-num">4</div>
+                <div class="step-content">
+                  <div class="step-title">建立桌面版 OAuth 2.0 用戶端並下載 JSON</div>
+                  前往「用戶端（Clients）」或「憑證（Credentials）」→「建立用戶端 / 建立憑證 → OAuth 用戶端 ID」→ 應用程式類型務必選擇「<strong>電腦版應用程式（Desktop app）</strong>」→ 按「建立」→ 點選「<strong>下載 JSON</strong>」（這份檔案就是 <code>client_secrets.json</code>）。
+                  <div class="mt-8">
+                    <button class="btn sm" data-ext-url="https://console.cloud.google.com/apis/credentials">開啟憑證頁面 ↗</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="guide-step">
+                <div class="step-num">5</div>
+                <div class="step-content">
+                  <div class="step-title">回到本程式完成一次授權登入</div>
+                  切換到「YouTube 帳號管理」分頁 → 點「<strong>＋ 官方 API 授權登入（純背景）</strong>」→ 選取剛下載的 <code>.json</code> → 在瀏覽器選擇頻道並按同意授權，看到成功畫面即可關閉分頁。
+                  <div class="guide-callout mt-8">
+                    <strong>授權完成後，原本下載的 <code>.json</code> 可以刪掉嗎？</strong><br/>
+                    <strong>可以！</strong>授權成功後，程式已自動複製一份封存到本機專屬設定區（<code>tokens/&lt;AccountID&gt;_client_secrets.json</code>，權限 <code>0600</code>）。日後上傳、自動續期 Token 與「重新登入選取帳號」皆不再需要原檔。<br/>
+                    <span class="muted sm-txt">（提醒：若未來想用「同一個專案」再新增第 2 個 Gmail，仍需再選取一次該 JSON，可選擇留一份在私人密碼管理器或需要時回 Google Cloud 下載。）</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span>為什麼上傳不能只填 API 金鑰（API Key）？</span></div>
+          <div class="guide-body">
+            <p><strong>API Key</strong> 只用來識別專案並計算配額，不含任何頻道擁有者的授權身分；呼叫上傳（<code>videos.insert</code>）會被 Google 直接拒絕（<code>401 Login Required</code>），因此必須使用 <strong>OAuth 2.0</strong>。</p>
+            <table class="guide-table">
+              <thead>
+                <tr>
+                  <th>用途 / 功能</th>
+                  <th style="width:120px">API Key</th>
+                  <th style="width:120px">OAuth 2.0</th>
+                  <th style="width:140px">瀏覽器模式</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>查詢公開影片 / 搜尋</td>
+                  <td class="ok">可以</td>
+                  <td class="ok">可以</td>
+                  <td class="ok">可以</td>
+                </tr>
+                <tr>
+                  <td>上傳影片到指定 YouTube 頻道</td>
+                  <td class="no">不行</td>
+                  <td class="ok">可以（推薦）</td>
+                  <td class="ok">可以</td>
+                </tr>
+                <tr>
+                  <td>設定私人 / 不公開影片</td>
+                  <td class="no">不行</td>
+                  <td class="ok">可以</td>
+                  <td class="ok">可以</td>
+                </tr>
+                <tr>
+                  <td>純背景執行、不跳 Google 身分驗證</td>
+                  <td>—</td>
+                  <td class="ok">可以</td>
+                  <td class="no">偶爾需驗證</td>
+                </tr>
+                <tr>
+                  <td>Gemini AI 自動翻譯</td>
+                  <td class="ok">可以</td>
+                  <td>—</td>
+                  <td>—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span>常見問題（FAQ）</span></div>
+          <div class="guide-body">
+            <div class="guide-faq-item">
+              <div class="guide-faq-q">Q1. Google API 可以寫程式自動申請嗎？</div>
+              <div>不行。Google 未開放透過 API 自動建立「桌面 OAuth 2.0 憑證」與設定「OAuth 同意畫面」（原本的 IAP OAuth Admin API 也已於 2026 年停用關閉），必須手動在 Google Cloud Console 建立一次。</div>
+            </div>
+            <div class="guide-faq-item">
+              <div class="guide-faq-q">Q2. 我有好幾個 YouTube 帳號，要申請幾份 client_secrets.json？</div>
+              <div>免費專案每日提供 <strong>100 支影片獨立上傳配額</strong>。如果所有頻道每天合計 ≤ 100 支，<strong>只申請 1 份共用即可</strong>（測試模式記得把每個 Gmail 都加入 Test Users，上限 100 位）；若需要超過 100 支或想配額隔離，再多建幾個專案各自下載一份即可。</div>
+            </div>
+            <div class="guide-faq-item">
+              <div class="guide-faq-q">Q3. 出現「發生錯誤 403：access_denied」怎麼辦？</div>
+              <div>代表該專案處於「測試中」狀態，而你登入的 Gmail 還沒加到「測試人員（Test users）」名單。將該 Gmail 加入名單，或把應用程式發佈狀態切換為「正式環境」即可解決。</div>
+            </div>
+            <div class="guide-faq-item">
+              <div class="guide-faq-q">Q4. Gemini AI 翻譯的 API Key 在哪裡申請？</div>
+              <div>
+                可直接前往 Google AI Studio 免費建立 API Key，複製後貼到「設定 → 自動語文翻譯 → Gemini API Key」即可（若不填也能直接免費使用 Google 翻譯引擎）。
+                <div class="mt-8">
+                  <button class="btn sm" data-ext-url="https://aistudio.google.com/apikey">開啟 Google AI Studio 取得 Key ↗</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>

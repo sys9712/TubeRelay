@@ -381,7 +381,6 @@ async function loadSettings() {
   $("local-out-dir").value = s.output_dir;
   $("local-privacy").value = s.default_privacy || "private";
   $("local-translate-lang").value = s.translate_target_lang || "";
-  $("acc-secrets-path").value = s.client_secrets_path || "";
 
   $("set-output-dir").value = s.output_dir;
   $("set-concurrency").value = s.max_concurrent_tasks || 2;
@@ -616,22 +615,14 @@ $("btn-submit-local").onclick = async () => {
   }
 };
 
-// Accounts tab
-$("btn-pick-secrets").onclick = async () => {
-  const p = await App().SelectJSONFile("選擇 Google OAuth client_secrets.json");
-  if (p) {
-    $("acc-secrets-path").value = p;
-    state.settings.client_secrets_path = p;
-    await App().SaveSettings(state.settings);
-    showToast("已匯入 client_secrets.json");
-  }
-};
-$("btn-clear-secrets").onclick = async () => {
-  $("acc-secrets-path").value = "";
-  state.settings.client_secrets_path = "";
-  await App().SaveSettings(state.settings);
-  showToast("已清除憑證檔路徑");
-};
+// Accounts & Guide tabs
+$("btn-open-guide").onclick = () => switchTab("guide");
+document.querySelectorAll("[data-ext-url]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const u = btn.dataset.extUrl;
+    if (u) App().OpenExternalURL(u);
+  });
+});
 
 // --- Custom Modal Dialog (replaces browser prompt/confirm which WebKit2GTK disables) ---
 function showModal({ title, message, showInput = false, defaultValue = "", danger = false }) {
@@ -682,17 +673,9 @@ async function runLogin(mode, existingId = "") {
   let label = "";
   let secretsPath = "";
   if (mode === "api" && !existingId) {
-    secretsPath = $("acc-secrets-path").value.trim();
-    if (!secretsPath) {
-      const picked = await App().SelectJSONFile("選擇此帳號要使用的 Google OAuth client_secrets.json");
-      if (!picked) return;
-      secretsPath = picked;
-      $("acc-secrets-path").value = picked;
-      if (state.settings) {
-        state.settings.client_secrets_path = picked;
-        await App().SaveSettings(state.settings);
-      }
-    }
+    const picked = await App().SelectJSONFile("選擇此帳號要使用的 Google OAuth client_secrets.json");
+    if (!picked) return;
+    secretsPath = picked;
   }
   if (!existingId) {
     const entered = await showModal({
@@ -711,8 +694,8 @@ async function runLogin(mode, existingId = "") {
     const acc = mode === "api"
       ? await App().LoginAPIAccount(label, existingId, secretsPath)
       : await App().LoginBrowserAccount(label, existingId);
-    const suffix = mode === "api" ? "（已自動封存專屬憑證）" : "";
-    showToast(`登入成功：${acc.channel_title}${suffix}`);
+    const suffix = mode === "api" ? "（憑證已封存，原 .json 檔可安全刪除）" : "";
+    showToast(`登入成功：${acc.channel_title}${suffix}`, 4500);
     renderAccounts(await App().ListAccounts());
   } catch (e) {
     showToast(String(e), 5500);
